@@ -5,7 +5,9 @@
 //! common tweaks → chipset → log.
 
 use crate::common::log::comp;
-use super::common::{apply_common_tweaks, apply_cpu_freq, CommonTweaks, CpuFreqMode};
+use super::common::{
+    apply_common_tweaks, apply_cpu_freq, apply_touchpanel, CommonTweaks, CpuFreqMode,
+};
 use crate::cmd::settings::chipsets::{apply_chipset, ChipsetProfile};
 use crate::cmd::settings::utils::*;
 
@@ -14,9 +16,15 @@ const TWEAKS: CommonTweaks = CommonTweaks {
     vfs_cache_pressure: "120",
     drop_caches: None,
     power_efficient: "Y",
-    eas_enabled: "1",
     stune_boost: "0",
     stune_boost_enabled: "0",
+    stune_prefer_idle: "0",
+    uclamp_top_min: "0",
+    uclamp_top_latency_sensitive: "0",
+    uclamp_fg_min: "0",
+    uclamp_bg_max: "50",
+    lock_sched_groups: true,
+    restrict_bg_cpuset: true,
     battery_saver: "1",
     battery_saver_bool: "Y",
     split_lock_mitigate: "1",
@@ -36,6 +44,9 @@ pub fn eco_mode() {
 
     // 6. Shared tweaks
     apply_common_tweaks(&TWEAKS);
+
+    // 6.5 Touch panel: restore stock latency limits
+    apply_touchpanel(false);
 
     // 7. Clear background apps: performance profile only
 

@@ -13,15 +13,15 @@ pub(crate) use crate::common::fs::chmod as common_chmod;
 
 /// `chmod 644`, write, then keep the node unlocked.
 pub(crate) fn write_unlock(value: &str, path_str: &str) {
-    write(value, path_str, false);
+    write_unlock_core(value, path_str, false);
 }
 
 /// `chmod 644`, write, then restore the node to `0444`.
 pub(crate) fn write_lock(value: &str, path_str: &str) {
-    write(value, path_str, true);
+    write_unlock_core(value, path_str, true);
 }
 
-fn write(value: &str, path_str: &str, lock: bool) {
+pub(crate) fn write_unlock_core(value: &str, path_str: &str, lock: bool) {
     fs::write_val(value, path_str, &node_name(path_str), lock, comp::SETTINGS_SYSFS);
 }
 

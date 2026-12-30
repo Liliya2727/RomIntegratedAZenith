@@ -73,8 +73,15 @@ impl IAZenithService for AZenithService {
 /// initialized!" otherwise. Only start_thread_pool, not join_thread_pool: the
 /// calling thread must stay free because main() joins the libbinder_ndk pool last.
 pub(crate) fn start_binder_server() {
-    rsbinder::ProcessState::init_default()
-        .expect("Failed to initialize binder ProcessState");
+    // Match AOSP libbinder: always prefer `/dev/binder` (symlink to
+    // `/dev/binderfs/binder` on modern kernels, and the real char device
+    // hosting `servicemanager` on 4.14 kernels where binderfs is separate).
+    let res = if std::path::Path::new("/dev/binder").exists() {
+        rsbinder::ProcessState::init("/dev/binder", rsbinder::DEFAULT_MAX_BINDER_THREADS)
+    } else {
+        rsbinder::ProcessState::init_default()
+    };
+    res.expect("Failed to initialize binder ProcessState");
 
     let binder = BnAZenithService::new_binder(AZenithService);
     match hub::add_service(SERVICE_NAME, binder.as_binder()) {

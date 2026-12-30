@@ -6,8 +6,8 @@
 
 use crate::common::log::comp;
 use super::common::{
-    apply_common_tweaks, apply_cpu_freq, clear_background_apps_if_enabled, BlockIoTweaks,
-    CommonTweaks, CpuFreqMode,
+    apply_common_tweaks, apply_cpu_freq, apply_touchpanel, clear_background_apps_if_enabled,
+    BlockIoTweaks, CommonTweaks, CpuFreqMode,
 };
 use crate::cmd::settings::chipsets::{apply_chipset, ChipsetProfile};
 use crate::cmd::settings::utils::*;
@@ -22,9 +22,15 @@ const TWEAKS: CommonTweaks = CommonTweaks {
     vfs_cache_pressure: "80",
     drop_caches: Some("3"),
     power_efficient: "N",
-    eas_enabled: "0",
-    stune_boost: "30",
+    stune_boost: "1",
     stune_boost_enabled: "1",
+    stune_prefer_idle: "1",
+    uclamp_top_min: "20",
+    uclamp_top_latency_sensitive: "1",
+    uclamp_fg_min: "0",
+    uclamp_bg_max: "50",
+    lock_sched_groups: true,
+    restrict_bg_cpuset: true,
     battery_saver: "0",
     battery_saver_bool: "N",
     split_lock_mitigate: "0",
@@ -50,6 +56,9 @@ pub fn performance_profile() {
 
     // 6. Shared tweaks
     apply_common_tweaks(&TWEAKS);
+
+    // 6.5 Touch panel latency
+    apply_touchpanel(true);
 
     // 7. Clear background apps
     clear_background_apps_if_enabled();

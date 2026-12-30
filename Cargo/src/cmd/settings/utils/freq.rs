@@ -79,6 +79,7 @@ pub(crate) fn setfreqppm() {
 
     let limiter = get_limiter();
     let curprofile = get_curprofile();
+    let lock_max = limiter < 100 || curprofile == "3";
     let mut cluster = 0;
 
     if let Ok(paths) = glob::glob("/sys/devices/system/cpu/cpufreq/policy*") {
@@ -93,22 +94,30 @@ pub(crate) fn setfreqppm() {
 
             let new_max_target = cpu_maxfreq * limiter / 100;
             let avail_file = format!("{}/scaling_available_frequencies", p_str);
-            let new_maxfreq = setfreqs(&avail_file, new_max_target);
+            let mut new_maxfreq = setfreqs(&avail_file, new_max_target);
 
             if curprofile == "3" {
-            
-                let new_maxfreq = which_midfreq(&avail_file).unwrap_or(new_maxfreq);
-            
-                write_unlock(&format!("{} {}", cluster, new_maxfreq), "/proc/ppm/policy/hard_userlimit_max_cpu_freq");
-                write_unlock(&format!("{} {}", cluster, cpu_minfreq), "/proc/ppm/policy/hard_userlimit_min_cpu_freq");
-            
-                log_debug(comp::SETTINGS_CPU, &format!("set policy={} maxfreq={} minfreq={}", policy_name, new_maxfreq, cpu_minfreq));
-            } else {
-                write_unlock(&format!("{} {}", cluster, new_maxfreq), "/proc/ppm/policy/hard_userlimit_max_cpu_freq");
-                write_unlock(&format!("{} {}", cluster, cpu_minfreq), "/proc/ppm/policy/hard_userlimit_min_cpu_freq");
-
-                log_debug(comp::SETTINGS_CPU, &format!("set policy={} maxfreq={} minfreq={}", policy_name, new_maxfreq, cpu_minfreq));
+                if let Some(mid) = which_midfreq(&avail_file) {
+                    new_maxfreq = new_maxfreq.min(mid);
+                }
             }
+
+            let max_cmd = format!("{} {}", cluster, new_maxfreq);
+            let min_cmd = format!("{} {}", cluster, cpu_minfreq);
+            if lock_max {
+                write_lock(&max_cmd, "/proc/ppm/policy/hard_userlimit_max_cpu_freq");
+                write_lock(&max_cmd, "/proc/ppm/policy/userlimit_max_cpu_freq");
+                write_lock(&new_maxfreq.to_string(), &format!("{}/scaling_max_freq", p_str));
+            } else {
+                write_unlock(&max_cmd, "/proc/ppm/policy/hard_userlimit_max_cpu_freq");
+                write_unlock(&max_cmd, "/proc/ppm/policy/userlimit_max_cpu_freq");
+                write_unlock(&new_maxfreq.to_string(), &format!("{}/scaling_max_freq", p_str));
+            }
+            write_unlock(&min_cmd, "/proc/ppm/policy/hard_userlimit_min_cpu_freq");
+            write_unlock(&min_cmd, "/proc/ppm/policy/userlimit_min_cpu_freq");
+            write_unlock(&cpu_minfreq.to_string(), &format!("{}/scaling_min_freq", p_str));
+
+            log_debug(comp::SETTINGS_CPU, &format!("set policy={} maxfreq={} minfreq={}", policy_name, new_maxfreq, cpu_minfreq));
             cluster += 1;
         }
     }
@@ -117,6 +126,7 @@ pub(crate) fn setfreqppm() {
 pub(crate) fn setfreq() {
     let limiter = get_limiter();
     let curprofile = get_curprofile();
+    let lock_max = limiter < 100 || curprofile == "3";
 
     if let Ok(paths) = glob::glob("/sys/devices/system/cpu/*/cpufreq") {
         for path in paths.flatten() {
@@ -134,29 +144,34 @@ pub(crate) fn setfreq() {
 
             let new_max_target = cpu_maxfreq * limiter / 100;
             let avail_file = format!("{}/scaling_available_frequencies", p_str);
-            let new_maxfreq = setfreqs(&avail_file, new_max_target);
+            let mut new_maxfreq = setfreqs(&avail_file, new_max_target);
 
             if curprofile == "3" {
-            
-                let new_maxfreq = which_midfreq(&avail_file).unwrap_or(new_maxfreq);
-            
-                write_lock(&new_maxfreq.to_string(), &format!("{}/scaling_max_freq", p_str));
-                write_lock(&cpu_minfreq.to_string(), &format!("{}/scaling_min_freq", p_str));
-            
-                log_debug(comp::SETTINGS_CPU, &format!("set policy={} maxfreq={} minfreq={}", policy_name, new_maxfreq, cpu_minfreq));
-            } else {
-
-                write_lock(&new_maxfreq.to_string(), &format!("{}/scaling_max_freq", p_str));
-                write_lock(&cpu_minfreq.to_string(), &format!("{}/scaling_min_freq", p_str));
-
-                log_debug(comp::SETTINGS_CPU, &format!("set policy={} maxfreq={} minfreq={}", policy_name, new_maxfreq, cpu_minfreq));
-
-                if let Ok(sc_paths) = glob::glob("/sys/devices/system/cpu/cpufreq/policy*/scaling_*_freq") {
-                    for sp in sc_paths.flatten() {
-                        chmod(sp.to_str().unwrap(), 0o444);
-                    }
+                if let Some(mid) = which_midfreq(&avail_file) {
+                    new_maxfreq = new_maxfreq.min(mid);
                 }
             }
+
+            if lock_max {
+                write_lock(&new_maxfreq.to_string(), &format!("{}/scaling_max_freq", p_str));
+            } else {
+                write_unlock(&new_maxfreq.to_string(), &format!("{}/scaling_max_freq", p_str));
+            }
+            write_unlock(&cpu_minfreq.to_string(), &format!("{}/scaling_min_freq", p_str));
+
+            log_debug(comp::SETTINGS_CPU, &format!("set policy={} maxfreq={} minfreq={}", policy_name, new_maxfreq, cpu_minfreq));
+        }
+    }
+
+    if let Ok(sc_paths) = glob::glob("/sys/devices/system/cpu/cpufreq/policy*/scaling_min_freq") {
+        for sp in sc_paths.flatten() {
+            chmod(sp.to_str().unwrap(), 0o644);
+        }
+    }
+    if let Ok(sc_paths) = glob::glob("/sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq") {
+        let mode = if lock_max { 0o444 } else { 0o644 };
+        for sp in sc_paths.flatten() {
+            chmod(sp.to_str().unwrap(), mode);
         }
     }
 }
@@ -178,19 +193,24 @@ pub(crate) fn setgamefreqppm() {
                 .unwrap_or_default().trim().parse().unwrap_or(0);
             let avail_file = format!("{}/scaling_available_frequencies", p_str);
 
-            let freq = if litemode {
-                setfreqs(&avail_file, cpu_maxfreq * 90 / 100)
+            // Encore: lite mode => max stays at max, min goes to mid freq
+            let cpu_minfreq = if litemode {
+                which_midfreq(&avail_file).unwrap_or(cpu_maxfreq)
             } else {
                 cpu_maxfreq
             };
 
-            let max_node = "/proc/ppm/policy/hard_userlimit_max_cpu_freq";
-            let min_node = "/proc/ppm/policy/hard_userlimit_min_cpu_freq";
-            write_unlock(&format!("{} {}", cluster, freq), max_node);
-            write_unlock(&format!("{} {}", cluster, freq), min_node);
-            write_unlock(&format!("{} {}", cluster, freq), max_node);
+            let max_cmd = format!("{} {}", cluster, cpu_maxfreq);
+            let min_cmd = format!("{} {}", cluster, cpu_minfreq);
 
-            log_debug(comp::SETTINGS_CPU, &format!("set policy={} maxfreq={} minfreq={}", policy_name, freq, freq));
+            write_lock(&max_cmd, "/proc/ppm/policy/hard_userlimit_max_cpu_freq");
+            write_lock(&min_cmd, "/proc/ppm/policy/hard_userlimit_min_cpu_freq");
+            write_lock(&max_cmd, "/proc/ppm/policy/userlimit_max_cpu_freq");
+            write_lock(&min_cmd, "/proc/ppm/policy/userlimit_min_cpu_freq");
+            write_lock(&cpu_maxfreq.to_string(), &format!("{}/scaling_max_freq", p_str));
+            write_lock(&cpu_minfreq.to_string(), &format!("{}/scaling_min_freq", p_str));
+
+            log_debug(comp::SETTINGS_CPU, &format!("set policy={} maxfreq={} minfreq={}", policy_name, cpu_maxfreq, cpu_minfreq));
             cluster += 1;
         }
     }
@@ -211,19 +231,22 @@ pub(crate) fn setgamefreq() {
                 .unwrap_or_default().trim().parse().unwrap_or(0);
             let avail_file = format!("{}/scaling_available_frequencies", p_str);
 
-            let freq = if litemode {
-                setfreqs(&avail_file, cpu_maxfreq * 90 / 100)
+            let cpu_minfreq = if litemode {
+                which_midfreq(&avail_file).unwrap_or(cpu_maxfreq)
             } else {
                 cpu_maxfreq
             };
 
-            let max_node = format!("{}/scaling_max_freq", p_str);
-            let min_node = format!("{}/scaling_min_freq", p_str);
-            write_lock(&freq.to_string(), &max_node);
-            write_lock(&freq.to_string(), &min_node);
-            write_lock(&freq.to_string(), &max_node);
+            write_lock(&cpu_maxfreq.to_string(), &format!("{}/scaling_max_freq", p_str));
+            write_lock(&cpu_minfreq.to_string(), &format!("{}/scaling_min_freq", p_str));
 
-            log_debug(comp::SETTINGS_CPU, &format!("set policy={} maxfreq={} minfreq={}", policy_name, freq, freq));
+            log_debug(comp::SETTINGS_CPU, &format!("set policy={} maxfreq={} minfreq={}", policy_name, cpu_maxfreq, cpu_minfreq));
+        }
+    }
+
+    if let Ok(sc_paths) = glob::glob("/sys/devices/system/cpu/cpufreq/policy*/scaling_*_freq") {
+        for sp in sc_paths.flatten() {
+            chmod(sp.to_str().unwrap(), 0o444);
         }
     }
 }
