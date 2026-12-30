@@ -3073,6 +3073,9 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
     @Volatile
     private var displayFilterApplied = false
 
+    @Volatile
+    private var savedGlobalSchemeConfig: String? = null
+
     private var displayFilterJob: Job? = null
 
     private fun readMemAvailableKb(): Long {
@@ -3218,6 +3221,9 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
         displayFilterJob?.cancel()
         displayFilterJob = serviceScope.launch(Dispatchers.IO) {
             delay(80L)
+            if (savedGlobalSchemeConfig == null) {
+                savedGlobalSchemeConfig = runCatching { ConfigUtils.load().schemeConfig.trim() }.getOrDefault("")
+            }
             val rVal = (panelState.rgbRed * 10).coerceIn(0, 2000)
             val gVal = (panelState.rgbGreen * 10).coerceIn(0, 2000)
             val bVal = (panelState.rgbBlue * 10).coerceIn(0, 2000)
@@ -3230,6 +3236,14 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
     private fun restoreSystemOverrides() {
         displayFilterJob?.cancel()
         displayFilterJob = null
+        val prevScheme = savedGlobalSchemeConfig
+        savedGlobalSchemeConfig = null
+        if (displayFilterApplied) {
+            val targetScheme = prevScheme?.takeIf { it.isNotBlank() } ?: "1000 1000 1000 1000"
+            serviceScope.launch(Dispatchers.IO) {
+                ConfigUtils.set("scheme_config", targetScheme)
+            }
+        }
         savedBrightnessMode?.let { mode ->
             savedBrightnessMode = null
             runCatching {

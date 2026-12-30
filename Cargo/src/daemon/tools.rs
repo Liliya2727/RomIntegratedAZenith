@@ -695,55 +695,132 @@ struct BypassSpec {
     disable_val: &'static str,
 }
 
-/// Ordered candidate kernel charger control nodes (most common Qualcomm, MediaTek,
-/// Samsung, OnePlus/Oplus, Motorola, Xiaomi nodes).
+/// Complete upstream safe OEM bypass/standby-charging node table (ported from
+/// `AZenith/archdaemon/src/bypass/nodes.rs`, excluding Samsung's hazardous
+/// `store_mode`, `batt_slate_mode`, and `test_mode` nodes).
 const BYPASS_CANDIDATES: &[BypassSpec] = &[
     BypassSpec { path: "/sys/class/power_supply/battery/input_suspend", enable_val: "1", disable_val: "0" },
-    BypassSpec { path: "/sys/class/power_supply/battery/charging_enabled", enable_val: "0", disable_val: "1" },
-    BypassSpec { path: "/sys/class/power_supply/battery/battery_charging_enabled", enable_val: "0", disable_val: "1" },
-    BypassSpec { path: "/sys/class/power_supply/battery/batt_slate_mode", enable_val: "1", disable_val: "0" },
-    BypassSpec { path: "/sys/class/power_supply/battery/store_mode", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery/battery_input_suspend", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery/charger_control", enable_val: "0", disable_val: "1" },
     BypassSpec { path: "/sys/class/power_supply/battery/charge_disable", enable_val: "1", disable_val: "0" },
-    BypassSpec { path: "/sys/class/power_supply/battery/mmi_charging_enable", enable_val: "0", disable_val: "1" },
-    BypassSpec { path: "/sys/class/power_supply/battery/op_disable_charge", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery/charging_enabled", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/battery/charge_enabled", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/battery/battery_charging_enabled", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/battery/device/Charging_Enable", enable_val: "0", disable_val: "1" },
     BypassSpec { path: "/sys/class/power_supply/usb/input_suspend", enable_val: "1", disable_val: "0" },
+
+    // MediaTek / Transsion
     BypassSpec { path: "/sys/devices/platform/charger/bypass_charger", enable_val: "1", disable_val: "0" },
-    BypassSpec { path: "/sys/class/oplus_chg/battery/mmi_charging_enable", enable_val: "0", disable_val: "1" },
     BypassSpec { path: "/proc/mtk_battery_cmd/current_cmd", enable_val: "0 1", disable_val: "0 0" },
+    BypassSpec { path: "/sys/devices/platform/charger/tran_aichg_disable_charger", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/devices/platform/mt-battery/disable_charger", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/proc/mtk_battery_cmd/en_power_path", enable_val: "0", disable_val: "1" },
+
+    // Xiaomi (MCA / XM power)
+    BypassSpec { path: "/sys/devices/platform/soc/soc:mca_charge_interface/input_suspend", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/devices/platform/soc/soc:mca_charge_interface/charge_enable", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/devices/platform/soc/soc:mca_business_charger/stop_handle_charge", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/xm_power/charger/charge_interface/input_suspend", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/xm_power/charger/charger_common/stop_handle_charge", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/xm_power/charger/charge_interface/charge_enable", enable_val: "0", disable_val: "1" },
+
+    // OPLUS / OnePlus / Realme
+    BypassSpec { path: "/sys/class/oplus_chg/battery/mmi_charging_enable", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/battery/mmi_charging_enable", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/devices/virtual/oplus_chg/battery/mmi_charging_enable", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/devices/platform/soc/soc:oplus,chg_intf/oplus_chg/battery/mmi_charging_enable", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/devices/platform/soc/soc:oplus,chg_intf/oplus_chg/battery/chg_enable", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/devices/platform/soc/soc:oplus,chg_intf/oplus_chg/battery/cool_down", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery/op_disable_charge", enable_val: "1", disable_val: "0" },
+
+    // Qualcomm
+    BypassSpec { path: "/sys/class/qcom-battery/input_suspend", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/qcom-battery/charging_enabled", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/qcom-battery/cool_mode", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/qcom-battery/batt_protect_en", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/qcom-battery/battery_protected", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/devices/platform/soc/soc:qcom,pmic_glink/soc:qcom,pmic_glink:qcom,battery_charger/force_charger_suspend", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/devices/soc/qpnp-smbcharger-18/power_supply/battery/battery_charging_enabled", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/module/qpnp_adaptive_charge/parameters/blocking", enable_val: "1", disable_val: "0" },
+
+    // Google Pixel
+    BypassSpec { path: "/sys/devices/platform/soc/soc:google,charger/charge_disable", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/kernel/debug/google_charger/chg_suspend", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/kernel/debug/google_charger/input_suspend", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/devices/platform/google,charger/charge_stop_level", enable_val: "5", disable_val: "100" },
+    BypassSpec { path: "/sys/kernel/debug/google_charger/chg_mode", enable_val: "0", disable_val: "1" },
+
+    // ASUS / Huawei / Nubia / Samsung safe / Misc OEM
+    BypassSpec { path: "/sys/class/asuslib/charger_limit_en", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/asuslib/charging_suspend_en", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/devices/platform/huawei_charger/enable_charger", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/hw_power/charger/charge_data/enable_charger", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/kernel/nubia_charge/charger_bypass", enable_val: "on", disable_val: "off" },
+    BypassSpec { path: "/sys/class/power_supply/battery/siop_level", enable_val: "0", disable_val: "100" },
+    BypassSpec { path: "/sys/class/power_supply/battery/hmt_ta_charge", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/battery/restricted_charging", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery_ext/smart_charging_interruption", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery/stop_charge", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery/connect_disable", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/ac/charging_enabled", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/dc/charging_enabled", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/charge_data/enable_charger", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/chargalg/disable_charging", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/bq2589x_charger/enable_charging", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/main/cool_mode", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/maxfg/offmode_charger", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/proc/driver/charger_limit_enable", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/proc/driver/charger_limit", enable_val: "5", disable_val: "100" },
+    BypassSpec { path: "/sys/devices/platform/lge-unified-nodes/charging_enable", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/devices/platform/lge-unified-nodes/charging_completed", enable_val: "1", disable_val: "0" },
 ];
 
 static BYPASS_ACTIVE: AtomicBool = AtomicBool::new(false);
-
-fn find_bypass_spec() -> Option<&'static BypassSpec> {
-    BYPASS_CANDIDATES
-        .iter()
-        .find(|spec| Path::new(spec.path).exists())
-}
+static BYPASS_NODE_IDX: Mutex<Option<usize>> = Mutex::new(None);
 
 pub(crate) fn set_bypass_charging(enabled: bool) -> bool {
-    let Some(spec) = find_bypass_spec() else {
-        warn!(comp::DAEMON, "bypass_charging: no supported charger node found");
-        BYPASS_ACTIVE.store(false, Ordering::Release);
-        return false;
-    };
-    let val = if enabled { spec.enable_val } else { spec.disable_val };
-    match fs::write(spec.path, val) {
-        Ok(()) => {
-            BYPASS_ACTIVE.store(enabled, Ordering::Release);
-            info!(
-                comp::DAEMON,
-                "bypass_charging: {} ({} = {})",
-                if enabled { "enabled" } else { "disabled" },
-                spec.path,
-                val
-            );
-            true
-        }
-        Err(e) => {
-            warn!(comp::DAEMON, "bypass_charging: write {} failed: {e}", spec.path);
-            false
+    // If disabling and we remember which node was enabled, disable that exact node first.
+    if !enabled {
+        let saved_idx = *BYPASS_NODE_IDX.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(idx) = saved_idx {
+            if let Some(spec) = BYPASS_CANDIDATES.get(idx) {
+                if fs::write(spec.path, spec.disable_val).is_ok() {
+                    BYPASS_ACTIVE.store(false, Ordering::Release);
+                    *BYPASS_NODE_IDX.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    info!(comp::DAEMON, "bypass_charging: disabled ({} = {})", spec.path, spec.disable_val);
+                    return true;
+                }
+            }
         }
     }
+
+    for (idx, spec) in BYPASS_CANDIDATES.iter().enumerate() {
+        if !Path::new(spec.path).exists() {
+            continue;
+        }
+        let val = if enabled { spec.enable_val } else { spec.disable_val };
+        match fs::write(spec.path, val) {
+            Ok(()) => {
+                BYPASS_ACTIVE.store(enabled, Ordering::Release);
+                *BYPASS_NODE_IDX.lock().unwrap_or_else(|e| e.into_inner()) = if enabled { Some(idx) } else { None };
+                info!(
+                    comp::DAEMON,
+                    "bypass_charging: {} ({} = {})",
+                    if enabled { "enabled" } else { "disabled" },
+                    spec.path,
+                    val
+                );
+                return true;
+            }
+            Err(e) => {
+                warn!(comp::DAEMON, "bypass_charging: write {} failed: {e}", spec.path);
+            }
+        }
+    }
+
+    warn!(comp::DAEMON, "bypass_charging: no writable charger node found");
+    BYPASS_ACTIVE.store(false, Ordering::Release);
+    false
 }
 
 pub(crate) fn is_bypass_charging() -> bool {
