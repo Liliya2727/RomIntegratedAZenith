@@ -3110,13 +3110,40 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
                 }
             }
             "bypass_charging" -> {
-                panelState.isBypassChargingActive = false
-                panelState.setQuickToolActive("bypass_charging", false)
+                serviceScope.launch(Dispatchers.IO) {
+                    val ok = RomAZenithClient.setBypassCharging(nextActive)
+                    val actual = if (ok) RomAZenithClient.isBypassCharging() else false
+                    withContext(Dispatchers.Main) {
+                        panelState.isBypassChargingActive = actual
+                        panelState.setQuickToolActive("bypass_charging", actual)
+                        if (!ok) {
+                            panelState.showToast("Bypass charging not supported on this device", "battery_charging_full")
+                        }
+                    }
+                }
             }
             "screenshot" -> {
                 collapsePanel()
-                serviceScope.launch(Dispatchers.Main) {
-                    panelState.showToast("Use system screenshot shortcut", "screenshot_region")
+                serviceScope.launch(Dispatchers.IO) {
+                    delay(280L)
+                    val savedPath = RomAZenithClient.takeScreenshot()
+                    val saved = savedPath.isNotBlank()
+                    if (saved) {
+                        runCatching {
+                            android.media.MediaScannerConnection.scanFile(
+                                this@ZXSidePanelService,
+                                arrayOf(savedPath),
+                                arrayOf("image/png"),
+                                null
+                            )
+                        }
+                    }
+                    withContext(Dispatchers.Main) {
+                        panelState.showToast(
+                            if (saved) "Screenshot saved" else "Screenshot failed",
+                            "screenshot_region"
+                        )
+                    }
                 }
             }
             "record" -> toggleScreenRecording()
@@ -3256,12 +3283,74 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
                     // 3. Read Battery Level, Charging & Thermal Temperature
                     val batteryInfo = readBatteryAndThermal(rootGranted)
 
-                    // 3. Read AZenith Auto Mode, Running Profile, and Profile Duration via AIDL v4
+                    // 3. Read AZenith Auto Mode, Running Profile, Bypass & ScreenRec via AIDL v5
                     val cfg = ConfigUtils.load()
                     val daemonRunning = RomAZenithClient.isAvailable()
                     val resolvedAuto = if (daemonRunning) RomAZenithClient.isAutoMode() else cfg.autoMode
                     val liteEnabled = PropertyUtils.get(LITE_PROP, "0") == "1"
-                    val bypassActive = false
+                    val bypassActive = if (daemonRunning) RomAZenithClient.isBypassCharging() else false
+
+                    if (daemonRunning) {
+                        val screenRecStateText = RomAZenithClient.getScreenRecordState().trim()
+                        if (screenRecStateText.isNotEmpty() && screenRecStateText != lastObservedScreenRecState) {
+                            val prevSr = lastObservedScreenRecState
+                            lastObservedScreenRecState = screenRecStateText
+                            when {
+                                screenRecStateText.startsWith("recording ") -> {
+                                    val parts = screenRecStateText.split(" ", limit = 4)
+                                    val startMs = parts.getOrNull(2)?.toLongOrNull() ?: System.currentTimeMillis()
+                                    withContext(Dispatchers.Main) {
+                                        panelState.screenRecordStartMs = startMs
+                                        panelState.isScreenRecording = true
+                                        panelState.setQuickToolActive("record", true)
+                                    }
+                                }
+                                screenRecStateText.startsWith("saved ") -> {
+                                    val savedPath = screenRecStateText.removePrefix("saved ").trim()
+                                    if (savedPath.isNotEmpty()) {
+                                        runCatching {
+                                            android.media.MediaScannerConnection.scanFile(
+                                                applicationContext,
+                                                arrayOf(savedPath),
+                                                arrayOf("video/mp4"),
+                                                null
+                                            )
+                                        }
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        panelState.isScreenRecording = false
+                                        panelState.screenRecordStartMs = 0L
+                                        panelState.setQuickToolActive("record", false)
+                                        if (prevSr.startsWith("recording ")) {
+                                            showScreenRecSavedFeedback()
+                                            if (!panelState.screenRecFloatingIndicator) {
+                                                panelState.showToast(getString(R.string.sidepanel_toast_recording_saved), "videocam")
+                                            }
+                                        }
+                                    }
+                                }
+                                screenRecStateText.startsWith("error ") -> {
+                                    val errMsg = screenRecStateText.removePrefix("error ").trim().take(48)
+                                    withContext(Dispatchers.Main) {
+                                        panelState.isScreenRecording = false
+                                        panelState.screenRecordStartMs = 0L
+                                        panelState.setQuickToolActive("record", false)
+                                        panelState.showToast(
+                                            if (errMsg.isNotEmpty()) "Record failed: $errMsg" else "Screen record failed",
+                                            "warning"
+                                        )
+                                    }
+                                }
+                                screenRecStateText == "idle" -> {
+                                    withContext(Dispatchers.Main) {
+                                        panelState.isScreenRecording = false
+                                        panelState.screenRecordStartMs = 0L
+                                        panelState.setQuickToolActive("record", false)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     val nextRecordState: String? = null
                     val updateRecordOutcome = false
@@ -3417,7 +3506,19 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
         }
     }
 
-    private fun writeScreenRecCmd(cmd: String): Boolean = false
+    private fun writeScreenRecCmd(cmd: String): Boolean {
+        val trimmed = cmd.trim()
+        return when {
+            trimmed.startsWith("start", ignoreCase = true) -> {
+                val opts = trimmed.removePrefix("start").trim()
+                RomAZenithClient.startScreenRecord(opts)
+            }
+            trimmed.equals("stop", ignoreCase = true) -> {
+                RomAZenithClient.stopScreenRecord()
+            }
+            else -> false
+        }
+    }
 
     private fun showScreenRecSavedFeedback() {
         if (!panelState.screenRecFloatingIndicator) return

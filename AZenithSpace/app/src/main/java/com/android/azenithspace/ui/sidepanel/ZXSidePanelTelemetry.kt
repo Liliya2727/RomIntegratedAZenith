@@ -16,6 +16,7 @@
 
 package com.android.azenithspace.ui.sidepanel
 
+import com.android.azenithspace.ipc.RomAZenithClient
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -448,7 +449,10 @@ internal class ZXRealTelemetryCollector {
      * the app-private mirror (`/data/data/com.android.azenithspace/API/current_fps`) and daemon file
      * (`/data/adb/.config/AZenith/API/current_fps`).
      */
-    private fun readDaemonFps(cap: Int, rootGranted: Boolean): Int? = null
+    private fun readDaemonFps(cap: Int, rootGranted: Boolean): Int? {
+        val fps = RomAZenithClient.getLiveFps()
+        return if (fps > 0) fps.coerceIn(1, cap) else null
+    }
 
     private fun readFirstLineDirect(file: File): String? {
         return try {

@@ -1,7 +1,7 @@
 package vendor.azenith;
 
 interface IAZenithService {
-    const int VERSION = 4;
+    const int VERSION = 5;
 
     int getApiVersion();
     boolean setDisabled(boolean disabled);
@@ -23,4 +23,13 @@ interface IAZenithService {
     boolean setRenderer(in String renderer);
     boolean setDnd(boolean enabled);
     boolean clearBackgroundApps();
+
+    // v5 — Live FPS, Bypass Charging, Screenshot & Screen Recorder
+    int getLiveFps();
+    boolean setBypassCharging(boolean enabled);
+    boolean isBypassCharging();
+    String takeScreenshot();
+    boolean startScreenRecord(in String opts);
+    boolean stopScreenRecord();
+    String getScreenRecordState();
 }

@@ -1,0 +1,430 @@
+//! Phase 6 daemon-side tools exposed over Binder AIDL v5:
+//! - Live FPS sampling (`live_fps`)
+//! - Bypass / standby charging (`set_bypass_charging`, `is_bypass_charging`)
+//! - Screenshot (`take_screenshot`)
+//! - Screen recorder (`start_screen_record`, `stop_screen_record`, `screen_record_state`)
+
+use std::ffi::c_char;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::common::log::{comp, info, warn};
+
+// ---------------- Timestamp helper ----------------
+
+fn timestamp_slug() -> String {
+    unsafe {
+        let mut t: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_REALTIME, &mut t);
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t.tv_sec, &mut tm);
+        let mut buf = [0u8; 32];
+        let n = libc::strftime(
+            buf.as_mut_ptr() as *mut c_char,
+            buf.len(),
+            c"%Y%m%d_%H%M%S".as_ptr(),
+            &tm,
+        );
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    }
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+// ---------------- Live FPS sampler ----------------
+
+struct FpsCache {
+    last_fps: i32,
+    sampled_at: Option<Instant>,
+    cached_pkg: String,
+    cached_layer: String,
+}
+
+static FPS_CACHE: Mutex<FpsCache> = Mutex::new(FpsCache {
+    last_fps: 0,
+    sampled_at: None,
+    cached_pkg: String::new(),
+    cached_layer: String::new(),
+});
+
+/// Parse `dumpsys SurfaceFlinger --latency <layer>` output into an integer FPS.
+///
+/// Format:
+/// - Line 0: refresh period in nanoseconds (e.g. `16666666`)
+/// - Lines 1..=128: `<desiredPresentTime>\t<actualPresentTime>\t<frameReadyTime>` in ns.
+///   Sentinel `0` or `i64::MAX` (`9223372036854775807`) entries are skipped.
+pub(crate) fn parse_sf_latency_fps(raw: &str) -> i32 {
+    let mut lines = raw.lines();
+    let Some(first) = lines.next() else {
+        return 0;
+    };
+    let refresh_ns: i64 = first.trim().parse().unwrap_or(0);
+    if refresh_ns <= 0 {
+        return 0;
+    }
+
+    let mut present_ns: Vec<i64> = Vec::with_capacity(128);
+    for line in lines {
+        let mut cols = line.split_whitespace();
+        let _desired = cols.next();
+        let Some(actual_str) = cols.next() else {
+            continue;
+        };
+        let Ok(actual) = actual_str.parse::<i64>() else {
+            continue;
+        };
+        if actual <= 0 || actual == i64::MAX {
+            continue;
+        }
+        present_ns.push(actual);
+    }
+    if present_ns.len() < 2 {
+        return 0;
+    }
+
+    present_ns.sort_unstable();
+    let latest = *present_ns.last().unwrap();
+    let window_start = latest.saturating_sub(1_000_000_000);
+    let in_window: Vec<i64> = present_ns
+        .into_iter()
+        .filter(|&t| t >= window_start)
+        .collect();
+    if in_window.len() < 2 {
+        return 0;
+    }
+
+    let span_ns = (*in_window.last().unwrap() - in_window[0]).max(1);
+    let frames = (in_window.len() - 1) as f64;
+    let fps = (frames * 1_000_000_000.0 / span_ns as f64).round() as i32;
+    fps.clamp(0, 240)
+}
+
+fn find_layer_for_pkg(pkg: &str) -> Option<String> {
+    let out = Command::new("/system/bin/dumpsys")
+        .args(["SurfaceFlinger", "--list"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+
+    // Prefer SurfaceView[pkg/...] (games almost always render to a SurfaceView BLAST layer),
+    // then fall back to any layer containing the package name.
+    let mut fallback: Option<String> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || !line.contains(pkg) {
+            continue;
+        }
+        if line.contains("SurfaceView[") && !line.contains("Background for") {
+            return Some(line.to_string());
+        }
+        if fallback.is_none() && !line.contains("Background for") {
+            fallback = Some(line.to_string());
+        }
+    }
+    fallback
+}
+
+/// On-demand Live FPS reading for the active foreground game/app (cached 800ms).
+pub(crate) fn live_fps() -> i32 {
+    {
+        let cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = cache.sampled_at {
+            if at.elapsed() < Duration::from_millis(800) {
+                return cache.last_fps;
+            }
+        }
+    }
+
+    let active_pkg = crate::daemon::state::st()
+        .active
+        .as_ref()
+        .map(|(p, _)| p.clone())
+        .unwrap_or_default();
+    if active_pkg.is_empty() || active_pkg == "NULL" {
+        let mut cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.last_fps = 0;
+        cache.sampled_at = Some(Instant::now());
+        return 0;
+    }
+
+    let cached_layer = {
+        let cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.cached_pkg == active_pkg && !cache.cached_layer.is_empty() {
+            Some(cache.cached_layer.clone())
+        } else {
+            None
+        }
+    };
+
+    let layer = cached_layer.or_else(|| find_layer_for_pkg(&active_pkg));
+    let mut fps = 0;
+    let mut resolved_layer = String::new();
+
+    if let Some(ref l) = layer {
+        resolved_layer = l.clone();
+        if let Ok(out) = Command::new("/system/bin/dumpsys")
+            .args(["SurfaceFlinger", "--latency", l])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            fps = parse_sf_latency_fps(&String::from_utf8_lossy(&out.stdout));
+        }
+        // If cached layer went stale (0 frames), re-discover once.
+        if fps == 0 {
+            if let Some(fresh) = find_layer_for_pkg(&active_pkg) {
+                if fresh != *l {
+                    resolved_layer = fresh.clone();
+                    if let Ok(out) = Command::new("/system/bin/dumpsys")
+                        .args(["SurfaceFlinger", "--latency", &fresh])
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .output()
+                    {
+                        fps = parse_sf_latency_fps(&String::from_utf8_lossy(&out.stdout));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.last_fps = fps;
+    cache.sampled_at = Some(Instant::now());
+    cache.cached_pkg = active_pkg;
+    cache.cached_layer = resolved_layer;
+    fps
+}
+
+// ---------------- Bypass / Standby Charging ----------------
+
+struct BypassSpec {
+    path: &'static str,
+    enable_val: &'static str,
+    disable_val: &'static str,
+}
+
+/// Ordered candidate kernel charger control nodes (most common Qualcomm, MediaTek,
+/// Samsung, OnePlus/Oplus, Motorola, Xiaomi nodes).
+const BYPASS_CANDIDATES: &[BypassSpec] = &[
+    BypassSpec { path: "/sys/class/power_supply/battery/input_suspend", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery/charging_enabled", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/battery/battery_charging_enabled", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/battery/batt_slate_mode", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery/store_mode", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery/charge_disable", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/battery/mmi_charging_enable", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/sys/class/power_supply/battery/op_disable_charge", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/power_supply/usb/input_suspend", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/devices/platform/charger/bypass_charger", enable_val: "1", disable_val: "0" },
+    BypassSpec { path: "/sys/class/oplus_chg/battery/mmi_charging_enable", enable_val: "0", disable_val: "1" },
+    BypassSpec { path: "/proc/mtk_battery_cmd/current_cmd", enable_val: "0 1", disable_val: "0 0" },
+];
+
+static BYPASS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn find_bypass_spec() -> Option<&'static BypassSpec> {
+    BYPASS_CANDIDATES
+        .iter()
+        .find(|spec| Path::new(spec.path).exists())
+}
+
+pub(crate) fn set_bypass_charging(enabled: bool) -> bool {
+    let Some(spec) = find_bypass_spec() else {
+        warn!(comp::DAEMON, "bypass_charging: no supported charger node found");
+        BYPASS_ACTIVE.store(false, Ordering::Release);
+        return false;
+    };
+    let val = if enabled { spec.enable_val } else { spec.disable_val };
+    match fs::write(spec.path, val) {
+        Ok(()) => {
+            BYPASS_ACTIVE.store(enabled, Ordering::Release);
+            info!(
+                comp::DAEMON,
+                "bypass_charging: {} ({} = {})",
+                if enabled { "enabled" } else { "disabled" },
+                spec.path,
+                val
+            );
+            true
+        }
+        Err(e) => {
+            warn!(comp::DAEMON, "bypass_charging: write {} failed: {e}", spec.path);
+            false
+        }
+    }
+}
+
+pub(crate) fn is_bypass_charging() -> bool {
+    BYPASS_ACTIVE.load(Ordering::Acquire)
+}
+
+// ---------------- Screenshot ----------------
+
+pub(crate) fn take_screenshot() -> String {
+    let out_dir = "/sdcard/Pictures/Screenshots";
+    let _ = fs::create_dir_all(out_dir);
+    let out_path = format!("{out_dir}/AZenith_{}.png", timestamp_slug());
+    let ok = Command::new("/system/bin/screencap")
+        .args(["-p", &out_path])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok && fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false) {
+        info!(comp::DAEMON, "screenshot saved: {out_path}");
+        out_path
+    } else {
+        let _ = fs::remove_file(&out_path);
+        warn!(comp::DAEMON, "screenshot failed");
+        String::new()
+    }
+}
+
+// ---------------- Screen Recorder ----------------
+
+static SCREENREC_PID: AtomicI32 = AtomicI32::new(0);
+static SCREENREC_STATE: Mutex<String> = Mutex::new(String::new());
+
+fn set_screenrec_state(s: String) {
+    *SCREENREC_STATE.lock().unwrap_or_else(|e| e.into_inner()) = s;
+}
+
+pub(crate) fn screen_record_state() -> String {
+    let s = SCREENREC_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if s.is_empty() {
+        "idle".to_string()
+    } else {
+        s
+    }
+}
+
+/// Parse safe `screenrecord` options string (`"bitrate=8000000 size=1280x720"`).
+pub(crate) fn parse_screenrec_args(opts: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    for token in opts.split_whitespace() {
+        if let Some(val) = token.strip_prefix("bitrate=") {
+            if let Ok(bps) = val.parse::<u32>() {
+                if (1_000_000..=50_000_000).contains(&bps) {
+                    args.push("--bit-rate".to_string());
+                    args.push(bps.to_string());
+                }
+            }
+        } else if let Some(val) = token.strip_prefix("size=") {
+            let mut parts = val.split('x');
+            if let (Some(w), Some(h), None) = (parts.next(), parts.next(), parts.next()) {
+                if let (Ok(wi), Ok(hi)) = (w.parse::<u32>(), h.parse::<u32>()) {
+                    if (320..=4096).contains(&wi) && (320..=4096).contains(&hi) {
+                        args.push("--size".to_string());
+                        args.push(format!("{wi}x{hi}"));
+                    }
+                }
+            }
+        } else if let Some(val) = token.strip_prefix("time=") {
+            if let Ok(sec) = val.parse::<u32>() {
+                if (1..=180).contains(&sec) {
+                    args.push("--time-limit".to_string());
+                    args.push(sec.to_string());
+                }
+            }
+        }
+    }
+    args
+}
+
+pub(crate) fn start_screen_record(opts: &str) -> bool {
+    if SCREENREC_PID.load(Ordering::Acquire) > 0 {
+        return true;
+    }
+    let out_dir = "/sdcard/Movies";
+    let _ = fs::create_dir_all(out_dir);
+    let out_path = format!("{out_dir}/AZenith_{}.mp4", timestamp_slug());
+    let mut args = parse_screenrec_args(opts);
+    args.push(out_path.clone());
+
+    let child = Command::new("/system/bin/screenrecord")
+        .args(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    match child {
+        Ok(mut child) => {
+            let pid = child.id() as i32;
+            let start_ms = now_epoch_ms();
+            SCREENREC_PID.store(pid, Ordering::Release);
+            set_screenrec_state(format!("recording {out_path} {start_ms}"));
+            info!(comp::DAEMON, "screenrecord started pid={pid} path={out_path}");
+
+            std::thread::spawn(move || {
+                let status = child.wait();
+                SCREENREC_PID.store(0, Ordering::Release);
+                let exists = fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false);
+                if exists {
+                    set_screenrec_state(format!("saved {out_path}"));
+                    info!(comp::DAEMON, "screenrecord saved: {out_path}");
+                } else {
+                    let msg = match status {
+                        Ok(s) => format!("exit {}", s.code().unwrap_or(-1)),
+                        Err(e) => e.to_string(),
+                    };
+                    set_screenrec_state(format!("error {msg}"));
+                    warn!(comp::DAEMON, "screenrecord failed: {msg}");
+                }
+            });
+            true
+        }
+        Err(e) => {
+            set_screenrec_state(format!("error {e}"));
+            warn!(comp::DAEMON, "screenrecord spawn failed: {e}");
+            false
+        }
+    }
+}
+
+pub(crate) fn stop_screen_record() -> bool {
+    let pid = SCREENREC_PID.load(Ordering::Acquire);
+    if pid <= 0 {
+        return false;
+    }
+    unsafe {
+        libc::kill(pid, libc::SIGINT);
+    }
+    info!(comp::DAEMON, "screenrecord SIGINT sent to pid={pid}");
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_screenrec_args, parse_sf_latency_fps};
+
+    #[test]
+    fn parses_60fps_sf_latency() {
+        let mut s = String::from("16666666\n");
+        let base: i64 = 1_000_000_000_000;
+        for i in 0..61 {
+            let t = base + i * 16_666_667;
+            s.push_str(&format!("{t}\t{t}\t{t}\n"));
+        }
+        let fps = parse_sf_latency_fps(&s);
+        assert!((59..=61).contains(&fps), "expected ~60 fps, got {fps}");
+    }
+
+    #[test]
+    fn parses_screenrec_safe_opts() {
+        let args = parse_screenrec_args("bitrate=12000000 size=1920x1080 time=60 bad=;rm");
+        assert_eq!(args, vec!["--bit-rate", "12000000", "--size", "1920x1080", "--time-limit", "60"]);
+    }
+}

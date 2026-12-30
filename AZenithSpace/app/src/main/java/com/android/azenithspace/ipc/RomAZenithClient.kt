@@ -229,6 +229,27 @@ object RomAZenithClient {
     fun clearBackgroundApps(): Boolean =
         withService(false) { it.clearBackgroundApps() }
 
+    fun getLiveFps(): Int =
+        withService(0) { if (it.apiVersion >= 5) it.liveFps else 0 }
+
+    fun setBypassCharging(enabled: Boolean): Boolean =
+        withService(false) { if (it.apiVersion >= 5) it.setBypassCharging(enabled) else false }
+
+    fun isBypassCharging(): Boolean =
+        withService(false) { if (it.apiVersion >= 5) it.isBypassCharging else false }
+
+    fun takeScreenshot(): String =
+        withService("") { if (it.apiVersion >= 5) it.takeScreenshot().orEmpty() else "" }
+
+    fun startScreenRecord(opts: String = ""): Boolean =
+        withService(false) { if (it.apiVersion >= 5) it.startScreenRecord(opts) else false }
+
+    fun stopScreenRecord(): Boolean =
+        withService(false) { if (it.apiVersion >= 5) it.stopScreenRecord() else false }
+
+    fun getScreenRecordState(): String =
+        withService("idle") { if (it.apiVersion >= 5) it.screenRecordState.orEmpty().ifBlank { "idle" } else "idle" }
+
     fun observeProfileValue(): Flow<String> = flow {
         while (true) {
             emit(getProfile().toString())

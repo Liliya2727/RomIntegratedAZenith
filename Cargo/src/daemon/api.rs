@@ -12,9 +12,9 @@ use vendor::azenith::IAZenithService::{BnAZenithService, IAZenithService};
 
 use crate::common::log::{comp, error, info};
 use crate::common::paths::STATE_FILE;
-use crate::daemon::{applist, profiler, status};
+use crate::daemon::{applist, profiler, status, tools};
 
-pub(crate) const IFACE_VERSION: i32 = 4;
+pub(crate) const IFACE_VERSION: i32 = 5;
 
 const SERVICE_NAME: &str = "vendor.azenith.IAZenithService/default";
 
@@ -148,6 +148,34 @@ impl IAZenithService for AZenithService {
             crate::cmd::settings::clear_background_apps();
         });
         Ok(true)
+    }
+
+    fn getLiveFps(&self) -> BinderResult<i32> {
+        Ok(tools::live_fps())
+    }
+
+    fn setBypassCharging(&self, enabled: bool) -> BinderResult<bool> {
+        Ok(tools::set_bypass_charging(enabled))
+    }
+
+    fn isBypassCharging(&self) -> BinderResult<bool> {
+        Ok(tools::is_bypass_charging())
+    }
+
+    fn takeScreenshot(&self) -> BinderResult<String> {
+        Ok(tools::take_screenshot())
+    }
+
+    fn startScreenRecord(&self, opts: &str) -> BinderResult<bool> {
+        Ok(tools::start_screen_record(opts))
+    }
+
+    fn stopScreenRecord(&self) -> BinderResult<bool> {
+        Ok(tools::stop_screen_record())
+    }
+
+    fn getScreenRecordState(&self) -> BinderResult<String> {
+        Ok(tools::screen_record_state())
     }
 }
 
