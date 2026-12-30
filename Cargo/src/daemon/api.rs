@@ -1,8 +1,8 @@
 // ---------------- hosted service: vendor.azenith.IAZenithService ----------------
-// rsbinder talks to the kernel binder driver directly, so this needs no
-// libbinder_ndk and no hand-rolled parcel code. Transaction codes come from the
-// generated bindings; the .aidl under Cargo/aidl is the single source of truth
-// and must be appended to in order (declaration order == transaction order).
+// Runs on the daemon's shared rsbinder transport (`daemon::rbinder`).
+// Transaction codes come from the generated AIDL bindings; the .aidl under
+// Cargo/aidl is the single source of truth and must be appended to in order
+// (declaration order == transaction order).
 
 use rsbinder::{hub, BinderResult, Interface};
 

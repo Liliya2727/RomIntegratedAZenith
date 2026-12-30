@@ -36,7 +36,7 @@ pub fn eco_mode() {
     // 2. Governor: save the baseline once, then switch to powersave
     apply_powersave_governor();
 
-    // 4. CPU frequency (min freq raised to 40% of max inside setfreq)
+    // 4. CPU frequency (max capped to mid-freq inside setfreq/setfreqppm)
     apply_cpu_freq(CpuFreqMode::Normal);
 
     // 5. Log frequency mode

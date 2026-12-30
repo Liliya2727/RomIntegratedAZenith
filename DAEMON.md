@@ -8,11 +8,11 @@ what it does, how it is built, how it is integrated into a vendor image, what
 properties it reads, what AIDL interface it exposes, and how its profile engine
 applies CPU/GPU/I/O tweaks.
 
-> Companion project notes: this repo also ships an Android `Resolver` (the
-> binder transaction-code resolver APK embedded into the service binary),
-> sepolicy files (`azenith_sepolicy.cil`, `vendor_sepolicy.cil`), and an init
-> service file (`init.azenith.rc`). Those are referenced where relevant but are
-> not part of the Rust crate itself.
+> Companion files: this repo also ships SELinux policy files
+> (`azenith_sepolicy.cil`, `vendor_sepolicy.cil`), an init service file
+> (`init.azenith.rc`), and a GitHub Actions CI matrix workflow
+> (`.github/workflows/ci.yml`). Those are referenced where relevant but are not
+> part of the Rust crate itself.
 
 ---
 
@@ -39,7 +39,7 @@ Runtime behaviour is driven by system properties under
 |---|---|
 | **Profile modes** | `0` initialize, `1` performance, `2` balanced, `3` eco |
 | **SoC families** | `none`, `mediatek`, `snapdragon`, `exynos`, `unisoc`, `tensor` |
-| **AIDL service** | `vendor.azenith.IAZenithService/default` (version 1) |
+| **AIDL service** | `vendor.azenith.IAZenithService/default` (version 3) |
 | **Logcat tag** | `AZenith` (`adb logcat -s AZenith`) |
 | **Target** | `aarch64-linux-android` (Android 34+) |
 | **Root required** | Yes (`getuid() == 0`), single instance via lock file |
@@ -52,18 +52,17 @@ Runtime behaviour is driven by system properties under
 Cargo/
 ├── Cargo.toml              # crate manifest: azenith-service 3.0.0, edition 2024
 ├── Cargo.lock
-├── build.rs                # build-time config + AIDL binding generation
-├── binder_resolver.apk     # embedded resolver APK (staged by build_binary.sh)
+├── build.rs                # build-time config, --cfg soc="<name>", AIDL binding generation
 ├── .cargo/config.toml      # aarch64-linux-android34-clang linker, target
 ├── aidl/
 │   └── vendor/azenith/IAZenithService.aidl   # single source of truth for the AIDL interface
 ├── src/
 │   ├── main.rs             # daemon entry point + CLI subcommand dispatch
 │   ├── common/             # shared helpers (log, prop, fs, shell, paths, cpugov, android_ffi)
-│   ├── daemon/             # binder engine: api, observer, status, state, profiler, codes, ndk, applist, apps, procs
+│   ├── daemon/             # pure-rsbinder engine: api, rbinder, dex, codes, observer, focused, status, state, profiler, applist, apps, procs
 │   └── cmd/                # companion commands: settings, prefs, utility, preload
 │       ├── settings/       # profile engine (profiles, chipsets, utils)
-│       ├── prefs/          # preference tweaks (JIT, WALT, FPSGO/GED, SFL, thermal, trace, logd…)
+│       ├── prefs/          # preference tweaks (JIT, WALT, FPSGO/GED, SFL, trace, logd…)
 │       ├── utility/        # fstrim, DND, refresh rates, renderer, governor, restart-service…
 │       └── preload/        # vmtouch-like page-cache preloader
 └── vendor/rsbinder/        # vendored rsbinder 0.12.0 (patched for raw process_vm_readv syscall)
@@ -73,18 +72,20 @@ Cargo/
 
 | Crate module | Responsibility |
 |---|---|
-| `daemon::api` | Hosts the `IAZenithService` AIDL interface via rsbinder |
-| `daemon::observer` | `IProcessObserver` callbacks: foreground, process started/died |
-| `daemon::status` | Screen, battery saver, zen mode, battery level/charging (binder polling) |
-| `daemon::state` | `state.toml` store, process table, active-app tracking |
+| `daemon::api` | Hosts the `IAZenithService` AIDL interface on the shared rsbinder pool |
+| `daemon::rbinder` | Unified pure-Rust rsbinder transport (single fd & threadpool, service cache, `dump_service`) |
+| `daemon::dex` | Native `mmap` VDEX / DEX / CDEX / DEX-v041 transaction-code parser (zero `app_process` fork) |
+| `daemon::codes` | Resolves & caches binder transaction codes via `daemon::dex` with FNV-1a query marker |
+| `daemon::observer` | `IProcessObserver` via `rsbinder::Remotable` + `AmDeathRecipient` auto-reconnect |
+| `daemon::focused` | `IActivityTaskManager.getFocusedRootTaskInfo` poll (1s, screen-on) to recover missed focus events |
+| `daemon::status` | Screen, battery saver, zen mode, battery (binder + sysfs fallback), direct SurfaceFlinger refresh rate (`1035`) |
+| `daemon::state` | `device_info.toml` store, process table, active-app tracking, focus sequence guard |
 | `daemon::profiler` | Profile mode decision + worker thread that applies profiles |
-| `daemon::codes` | Resolves binder transaction codes from the embedded resolver APK |
-| `daemon::ndk` | `libbinder_ndk.so` via `dlsym` (raw binder transactions) |
-| `daemon::applist` | `gamelist.txt` parse/write/reload + inotify watcher |
-| `daemon::apps` | Installed-game scan via the resolver APK (`CATEGORY_GAME`) |
+| `daemon::applist` | `gamelist.txt` parse/write/reload + inotify watcher (serialized writes) |
+| `daemon::apps` | First-boot installed-game scan via `dumpsys package packages` (`category=0` / `IS_GAME`) |
 | `daemon::procs` | `/proc` process table scan (pid, pkg, uid, oom_score_adj) |
 | `cmd::settings` | Profile engine: initialize / performance / balanced / eco |
-| `cmd::prefs` | Preference tweaks: JIT, schedutil/WALT, FPSGO/GED, Mali, SFL, thermal, trace, logd |
+| `cmd::prefs` | Preference tweaks: JIT (bounded 4 workers), schedutil/WALT, FPSGO/GED, Mali, SFL, trace, logd |
 | `cmd::utility` | fstrim, DND, refresh rates, renderer, custom governor, restart service |
 | `cmd::preload` | Page-cache preloader (touch mode only, vmtouch-compatible output) |
 | `common::log` | Logcat writer, tag `AZenith`, components `[daemon.*]`, `[cmd.*]`, `[common.*]` |
@@ -100,9 +101,7 @@ Cargo/
 
 ### 3.1 Prerequisites
 
-* Android NDK toolchain providing `aarch64-linux-android34-clang` and `llvm-ar`.
-* The Binder Resolver APK built from `Resolver/` (Gradle) and staged at
-  `Cargo/binder_resolver.apk` before `cargo` runs.
+* Android NDK toolchain providing `aarch64-linux-android34-clang` and `llvm-ar` (or Termux's native `aarch64-linux-android-clang`). No Gradle or Resolver APK is required.
 
 ### 3.2 Configure before building
 
@@ -134,12 +133,13 @@ generic (non-chipset) tweaks. Legacy numeric values `0`–`5` (from the old
 
 ### 3.3 Compile
 
-Use `build_binary.sh` (it also builds the resolver APK):
+Use `build_binary.sh`:
 
 ```sh
-./build_binary.sh             # release build
-./build_binary.sh --debug     # debug build
-./build_binary.sh --clean     # clean target first
+./build_binary.sh                  # release build (uses Config.toml)
+./build_binary.sh --soc snapdragon # override [DEVICE] SOC for this build
+./build_binary.sh --debug          # debug build
+./build_binary.sh --clean          # clean target first
 ./build_binary.sh --output /path/to/staging
 ```
 
@@ -160,7 +160,7 @@ image.
 
 ### 3.4 Dependencies
 
-Runtime: `fs2`, `libc`, `glob`, `rsbinder = 0.12.0` (feature `android_14`).
+Runtime: `fs2`, `libc`, `glob`, `miniz_oxide = 0.9` (for deflate-compressed `framework.jar` DEX entries), `rsbinder = 0.12.0` (feature `android_14`).
 Build-time: `rsbinder-aidl = 0.12.0`.
 
 `rsbinder` is vendored under `Cargo/vendor/rsbinder` and patched via
@@ -201,7 +201,6 @@ service AZenith /vendor/bin/hw/vendor.azenith-service
     group root system shell readproc sdcard_r sdcard_rw media_rw
     capabilities SYS_NICE DAC_OVERRIDE KILL SYS_ADMIN NET_ADMIN SYS_PTRACE
     disabled
-    socket zygote stream 660 root system
 
 on property:sys.boot_completed=1 && property:persist.sys.azenithIntg.state=1
     start AZenith
@@ -224,24 +223,27 @@ When launched with no subcommand arguments, the daemon runs this sequence:
 3. Root check — exits with `run as root` when `getuid() != 0`.
 4. Creates `BASE_DIR`, `API_DIR`, `GAMELIST_DIR`.
 5. Takes an exclusive lock on `DAEMON_LOCK` (second instance exits).
-6. Loads binder transaction codes from the embedded resolver APK
-   (`daemon::codes::load_codes`), caches them under `CODES_CACHE`.
+6. Resolves binder transaction codes natively from `boot-framework.vdex` /
+   `framework.jar` (`daemon::codes::load_codes` -> `daemon::dex`), caching them
+   under `CODES_CACHE` with an FNV-1a query marker.
 7. Loads and watches `gamelist.txt` (`applist::reload_list` + `watch_list`).
-8. Resolves `activity`/`IActivityManager` and `package`/`IPackageManager`
-   services via `libbinder_ndk`; registers a death recipient on ActivityManager
-   (exits if AMS dies, so `init` restarts the service).
-9. Starts the `IProcessObserver` binder observer and registers it with AMS
-   (`registerProcessObserver`).
-10. Runs `initialize` (mode 0) — boot-phase governor/IO/Mali/thermal/VM/kernel
-    tweaks **before** the binder thread pool starts.
-11. Starts the libbinder_ndk thread pool, then starts the rsbinder AIDL server
-    (`daemon::api::start_binder_service`), then starts the profiler worker
-    thread.
-12. Registers status callbacks (screen/saver/zen/battery) and reads initial
-    status (`status::init_status`).
+8. Initializes the unified `rsbinder` transport (`rbinder::init()`, preferring
+   `/dev/binder` and starting one shared thread pool), acquires `activity`, and
+   links `AmDeathRecipient` (auto-reconnects up to 60s on `system_server`
+   restart, exiting for `init` restart if unavailable).
+9. Starts the observer event worker (`observer::start`) and runs the first-boot
+   game scan (`applist::init_gamelist`).
+10. Runs `initialize` (mode 0) and starts the profiler worker thread before
+    registering `IProcessObserver` (`observer::register`) with AMS.
+11. Registers the hosted AIDL service (`daemon::api::start_binder_server`) on
+    the same `rsbinder` thread pool.
+12. Registers `IDisplayManagerCallback`, reads initial screen/saver/zen/battery
+    status, and starts the 500ms status poll (`status::init_status`).
 13. Seeds the process table and initial state (`state::seed`).
-14. Starts the periodic process verifier (`state::watch_processes`, 1.5s).
-15. Joins the thread pool — "ready, waiting for callbacks from AMS".
+14. Starts the periodic process verifier (`state::watch_processes`, 500ms) and
+    the `IActivityTaskManager.getFocusedRootTaskInfo` poll (`focused::start`,
+    1s screen-on).
+15. Joins the `rsbinder` thread pool — "ready, waiting for callbacks from AMS".
 
 ---
 
@@ -266,19 +268,16 @@ interface IAZenithService {
 }
 ```
 
-Registered as `vendor.azenith.IAZenithService/default` by rsbinder, with its
-own `ProcessState` and thread pool (separate from the daemon's libbinder_ndk
-pool). `init_default()` must run before `add_service`/`start_thread_pool`; only
-`start_thread_pool` is called (not `join_thread_pool`), because `main()` joins
-the libbinder_ndk pool last.
+Registered as `vendor.azenith.IAZenithService/default` on the daemon's single
+shared `rsbinder` `ProcessState` and thread pool (`rbinder::init()`).
 
 | Method | Behaviour |
 |---|---|
-| `getApiVersion()` | Returns `1` |
+| `getApiVersion()` | Returns `3` (`IFACE_VERSION`) |
 | `setDisabled(bool)` | Sets `persist.sys.azenithIntg.disabletweak` (`true` = disable tweaks, `false` = enable tweaks). |
 | `isDisabled()` | Returns current disabletweak state (`true` = tweaks disabled). |
-| `setConfig(key, value)` | Writes `persist.sys.azenithConfIntg.<key>` via `setprop`. Key must be non-empty alphanumeric/underscore. |
-| `addGame(pkg)` / `removeGame(pkg)` | Add/remove a package from `gamelist.txt` (inotify-triggered reload) |
+| `setConfig(key, value)` | Writes `persist.sys.azenithConfIntg.<key>` via bionic `prop_set`. Key must be non-empty alphanumeric/underscore. |
+| `addGame(pkg)` / `removeGame(pkg)` | Validates `pkg` via `looks_like_package()` and updates `gamelist.txt` under a write lock (inotify-triggered reload) |
 | `getGames()` | Newline-joined gamelist |
 | `getState()` | Contents of `STATE_FILE` (`device_info.toml`) |
 
@@ -295,7 +294,6 @@ All paths are resolved at build time. Defaults:
 | `API_DIR` | `[PATHS] API_DIR` | `API` | relative to BASE_DIR |
 | `DAEMON_LOCK` | `[PATHS] DAEMON_LOCK` | `.lock` | relative to BASE_DIR |
 | `CODES_CACHE` | `[PATHS] CODES_CACHE` | `codes` | relative to BASE_DIR |
-| `BINDER_RESOLVER_APK` | `[PATHS] BINDER_RESOLVER_APK` | `binder_resolver.apk` | relative to BASE_DIR |
 | `GAMELIST_FILE` | `[PATHS] GAMELIST_FILE` | `gamelist.txt` | relative to GAMELIST_DIR |
 | `CURRENT_PROFILE` | `[PATHS] CURRENT_PROFILE` | `current_profile` | relative to API_DIR |
 | `GAMEINFO` | `[PATHS] GAMEINFO` | `gameinfo` | relative to API_DIR |
@@ -317,7 +315,6 @@ Runtime file layout (default `BASE_DIR`):
     device_info.toml      # state store: profile, active_app, screen, saver, zen, battery
   codes.<sdk>.<incremental>   # binder transaction code cache
   .lock                   # single-instance lock
-  binder_resolver.apk     # extracted at runtime by the codes resolver, then removed
 ```
 
 `BASE_DIR`, `GAMELIST_DIR` and `API_DIR` are created automatically at daemon
@@ -347,8 +344,9 @@ Two prefixes, both `persist.sys.` (platform-owned, maps to `system_prop` — do
 | `persist.sys.azenithIntg.custom_performance_cpu_gov` | performance — explicit override |
 
 Resolution:
-* **performance / eco** — if the matching `custom_*` property is set, it is applied as-is. Otherwise the governor on `cpu0` is saved and then `performance` / `powersave` is applied. The save happens on every entry, so it always remembers the governor in place just before that switch.
-* **balanced** — `custom_default_cpu_gov` wins when set; otherwise the saved governor is restored; with nothing saved yet (first apply after boot) the kernel baseline is left untouched.
+* **startup (`initialize`)** — reads `cpu0/cpufreq/scaling_governor`. If non-mode (`≠ performance/powersave`), saves it as the boot baseline; if `performance`/`powersave`, picks a non-performance fallback from `scaling_available_governors` (AZenith fallback order) and saves/applies it.
+* **performance / eco** — re-reads `cpu0` first: if non-mode, updates the saved baseline (preserving manual balanced-mode changes); if already `performance`/`powersave`, preserves the existing saved baseline. Then applies `custom_*_cpu_gov` if set, otherwise `performance` (or baseline in Lite Mode) / `powersave`.
+* **balanced** — `custom_default_cpu_gov` wins when set; otherwise restores the saved baseline (or fallback) leaving `scaling_governor` unlocked (`0644`).
 
 The saved governor lives in `API/saved_governor`, tagged with the kernel boot ID
 (`/proc/sys/kernel/random/boot_id`), so a value from a previous boot is ignored.
@@ -365,7 +363,6 @@ The saved governor lives in `API/saved_governor`, tagged with the kernel boot ID
 | `persist.sys.azenithConfIntg.fstrim` | Periodic `fstrim` run (utility) |
 | `persist.sys.azenithConfIntg.logd` | Stop logger services while gaming |
 | `persist.sys.azenithConfIntg.walttunes` | WALT load-tracking tuning |
-| `persist.sys.azenithConfIntg.DThermal` | Custom thermal handling |
 | `persist.sys.azenithConfIntg.SFL` | SurfaceFlinger tuning |
 | `persist.sys.azenithConfIntg.malisched` | Mali scheduler tweaks |
 | `persist.sys.azenithConfIntg.fpsged` | FPSGO / GED tuning (MediaTek) |
@@ -380,14 +377,14 @@ The saved governor lives in `API/saved_governor`, tagged with the kernel boot ID
 
 `default` or empty resets everything.
 
-| Value | Effect |
-|---|---|
-| `skiavk`, `skiavkthreaded`, `vulkan` | Skia + Vulkan, `ro.hwui.use_vulkan=true` |
-| `skiagl`, `skiaglthreaded`, `gles`, `opengl`, `openglthreaded` | Skia + GLES, `ro.hwui.use_vulkan=false` |
-| `software` | Software renderer |
-| `*threaded` suffix | also enables `debug.hwui.render_thread=true` (plus `debug.skia.threaded_mode=true` when the name contains `skia`) |
+| Value | `debug.hwui.renderer` | `debug.renderengine.backend` (SDK ≥ 31 / < 31) | `ro.hwui.use_vulkan` |
+|---|---|---|---|
+| `skiavk` *(alias: `vulkan`)* | `skiavk` | `skiavk` / `vulkan` | `true` |
+| `skiavkthreaded` | `skiavk` | `skiavkthreaded` / `vulkan` | `true` |
+| `skiagl` *(aliases: `gles`, `opengl`, `openglthreaded`)* | `skiagl` | `skiagl` / `gles` | `false` |
+| `skiaglthreaded` | `skiagl` | `skiaglthreaded` / `gles` | `false` |
 
-Other values fall back to a substring check (`vk`/`vulkan` -> Vulkan, `gl`/`gles` -> GLES).
+Other values fall back to a substring check (`vk`/`vulkan` -> `skiavk`, `gl`/`gles` -> `skiagl`).
 
 #### schemeconfig
 
@@ -433,53 +430,50 @@ Only `initialize` sits outside this taxonomy.
 
 Runs once at boot **before** the binder thread pool starts:
 
-* Disables kernel panics (`panic`, `panic_on_warn`, `panic_on_oops`, `softlockup_panic`), runs `sync`.
-* Display colour scheme via SurfaceFlinger transactions (`service call SurfaceFlinger 1015/1022`) when `schemeconfig` is non-neutral.
-* Applies the balanced governor (baseline) and initialises the HWUI renderer (`persist.sys.azenithConfIntg.renderer`).
-* Sets `step_wise` on all thermal zone policies.
+* Disables kernel panics (`panic`, `panic_on_warn`, `panic_on_oops`, `softlockup_panic`), calls `libc::sync()`.
+* Display colour scheme via direct `rsbinder` SurfaceFlinger transactions `1015`/`1022` (falling back to `service call`) when `schemeconfig` is non-neutral.
+* Runs `init_cpu_governor()` (baseline capture + non-performance fallback) and initialises the HWUI renderer (`persist.sys.azenithConfIntg.renderer`).
 * Disables `iostats` and `add_random` on all block devices.
 * TCP tweaks: picks the first available of `bbr3, bbr2, bbrplus, bbr, westwood, cubic`; sets `tcp_low_latency=1`, `tcp_ecn=1`, `tcp_fastopen=3`, `tcp_sack=1`, `tcp_timestamps=0`.
-* Kernel/scheduler: `perf_cpu_time_max_percent=3`, `sched_schedstats=0`, `task_cpustats_enable=0`, `sched_autogroup_enabled=0`, `sched_child_runs_first=1`, `sched_nr_migrate=32`, `sched_migration_cost_ns=50000`, `sched_min_granularity_ns=1000000`, `sched_wakeup_granularity_ns=1500000`.
+* Kernel/scheduler (unlocked): `perf_cpu_time_max_percent=3`, `sched_schedstats=0`, `task_cpustats_enable=0`, `sched_autogroup_enabled=0`, `sched_child_runs_first=1`, `sched_nr_migrate=32`, `sched_migration_cost_ns=500000`, `sched_min_granularity_ns=1000000`, `sched_wakeup_granularity_ns=1500000`.
 * VM: `page-cluster=0`, `stat_interval=15`, `compaction_proactiveness=0`.
-* Vendor/module: `mmc_core.use_spi_crc=0`, `opchain.chain_on=0`, `cpufreq_bouncing.enable=0`, `task_sched_info_enable=0`, `oplus sched_assist_enabled=0`.
+* Vendor/module: `mmc_core.use_spi_crc=0`.
 * Sched lib perf reporting for game engines (`libunity.so`, `libil2cpp.so`, `libmain.so`, `libUE4.so`, `libgodot_android.so`, `libgdx.so`, …) via `sched_lib_name` + `sched_lib_mask_force=255`.
-* Runs `utility::trim()` (fstrim) and `prefs::apply()` in-process.
+* Runs `utility::trim()` (fstrim) and `prefs::apply()` in-process, followed by `libc::sync()`.
 
 ### 9.4 performance (mode 1)
 
-* Switches to the performance governor (saves baseline first).
-* CPU frequency: every cluster pinned to its max (`setgamefreq` / `setgamefreqppm`, or 90% in lite mode).
+* Refreshes baseline if non-mode, then switches to performance governor (or baseline in Lite Mode / `custom_performance_cpu_gov`).
+* CPU frequency: every cluster pinned to max (`setgamefreq` / `setgamefreqppm`; in Lite Mode max stays at max, min set to mid-freq).
 * Logs `freq mode=max_available` (or `normal` in lite mode).
-* Common tweaks (performance values: `vfs_cache_pressure=80`, `drop_caches=3`, `power_efficient=N`, `eas_enabled=0`, `stune_boost=30`, `stune_boost_enabled=1`, `battery_saver=0`, `split_lock_mitigate=0`, sched features `NEXT_BUDDY`/`NO_TTWU_QUEUE`, block I/O `read_ahead_kb=32`, `nr_requests=32`).
+* Common tweaks (`vfs_cache_pressure=80`, `drop_caches=3`, `power_efficient=N`, `stune` top-app only, `uclamp` top-app min 20 / bg max 50, `cpuset` bg restricted to LITTLE cluster, `battery_saver=0`, `split_lock_mitigate=0`, sched features `NEXT_BUDDY`/`NO_TTWU_QUEUE`, block I/O `read_ahead_kb=32`, `nr_requests=32`) + `apply_touchpanel(true)`.
 * Clears background apps when `clearbg=1`.
-* Chipset-specific performance tweaks (skipped in lite mode).
+* Chipset-specific performance tweaks (skipped in lite mode; EAS owned by MediaTek).
 
 ### 9.5 balanced (mode 2)
 
-* Restores the saved/default governor.
-* CPU frequency: normal, subject to `freqoffset` ceiling (`setfreq` / `setfreqppm`; eco profile uses mid-frequency).
-* Common tweaks (balanced values: `vfs_cache_pressure=120`, no `drop_caches`, `power_efficient=Y`, `eas_enabled=1`, `stune_boost=0`, `stune_boost_enabled=0`, `battery_saver=0`, `split_lock_mitigate=1`, sched features `NEXT_BUDDY`/`TTWU_QUEUE`, block I/O `read_ahead_kb=128`, `nr_requests=64`).
+* Restores the saved baseline (or `custom_default_cpu_gov`), unlocked (`0644`).
+* CPU frequency: normal, subject to `freqoffset` ceiling (`setfreq` / `setfreqppm`).
+* Common tweaks (`vfs_cache_pressure=100`, no `drop_caches`, `power_efficient=Y`, `stune`/`uclamp` unlocked for PowerHAL, full `cpuset` masks restored, `battery_saver=0`, `split_lock_mitigate=1`, sched features `NEXT_BUDDY`/`TTWU_QUEUE`, block I/O `read_ahead_kb=128`, `nr_requests=64`) + `apply_touchpanel(false)`.
 * No background-app clearing.
 * Chipset-specific balanced tweaks.
 
 ### 9.6 eco (mode 3)
 
-* Switches to the powersave governor (saves baseline first).
-* CPU frequency: normal (min raised to 40% of max inside `setfreq`).
+* Refreshes baseline if non-mode, then switches to `powersave` (or `custom_powersave_cpu_gov`).
+* CPU frequency: max capped to mid-freq (`setfreq` / `setfreqppm`, locked).
 * Logs `freq mode=low`.
-* Common tweaks (eco values: `vfs_cache_pressure=120`, `power_efficient=Y`, `eas_enabled=1`, `stune_boost=0`, `battery_saver=1`, `battery_saver_bool=Y`, `split_lock_mitigate=1`, sched features `NO_NEXT_BUDDY`/`NO_TTWU_QUEUE`, no block I/O).
+* Common tweaks (`vfs_cache_pressure=120`, `power_efficient=Y`, `uclamp` bg max 50, `cpuset` bg restricted to LITTLE cluster, `battery_saver=1`, `battery_saver_bool=Y`, `split_lock_mitigate=1`, sched features `NO_NEXT_BUDDY`/`NO_TTWU_QUEUE`, no block I/O) + `apply_touchpanel(false)`.
 * Chipset-specific powersave tweaks.
 
 ### 9.7 Chipset-specific tweaks
 
-Selected at build time by `[DEVICE] SOC` in `Config.toml`. Each SoC implements
-`balance()` / `performance()` / `powersave()` with the same step order, only
-values differ.
+Selected at compile time by `[DEVICE] SOC` (or `AZENITH_SOC` env) via `--cfg soc="<name>"` — only the chosen chipset's module and helpers are compiled into the binary. Each SoC implements `balance()` / `performance()` / `powersave()` with the same step order, only values differ.
 
 | SoC | Tweaks |
 |---|---|
-| **mediatek** | PPM policy status, FPSGO, GED KPI, DRAM boost, cpufreq CCI/power mode, GPU OPP limit, EAS, GPU power-limited, syslimiter, battery OC protect, EARA thermal, dvfsrc, Mali power policy |
-| **snapdragon** | KGSL devfreq governors, bus DCVS (LLCC/L3/DDR/DDRQOS), GPU core clock (min/max), adrenoboost |
+| **mediatek** | PPM policy snapshot/restore, FPSGO deep tuning & limit snapshot/restore, GED KPI/params, DRAM boost & dvfsrc devfreq, cpufreq CCI/power mode, GPU OPP / `gpufreqv2` (`limit_table`, `aging_mode`, `power_limited`), EAS, COBRA/syslimiter/`usrtch`, `sugov_ext`, `core_ctl`, battery OC protect, EARA thermal, `fastdvfs_mode`, Mali power policy |
+| **snapdragon** | KGSL devfreq governors, bus DCVS (LLCC/L3/DDR/DDRQOS), GPU core clock (min/max), KGSL `min_pwrlevel`/`max_pwrlevel`, `bus_split`/`force_clk_on`, adrenoboost |
 | **exynos** | `/sys/kernel/gpu` min/max clock, Mali power policy, MIF devfreq unlock |
 | **tensor** | Mali scaling min/max freq, MIF devfreq |
 | **unisoc** | GPU devfreq unlock/min/max/perf |
@@ -612,10 +606,9 @@ Preference tweaks applied by `prefs::apply()` (each gated by its
 * `walttunes` — WALT governor params (hispeed_load, hispeed_freq, rtg_boost_freq, target_loads, efficient_freq, rate limits)
 * `fpsged` — FPSGO/GED parameters (MediaTek)
 * `malisched` — Mali serialize_jobs / js_ctx_scheduling_mode
-* `SFL` — SurfaceFlinger phase/duration offsets derived from measured refresh rate + CPU load
-* `DThermal` — disables thermal engine (`pkill thermald`, stops thermal init services, resets thermal props, sets thermal zone modes to `disabled`/`userspace`, chmods temp nodes to `000`, clears PPM limits, `cmd thermalservice override-status 0`)
+* `SFL` — SurfaceFlinger phase/duration offsets derived from measured refresh rate + `/proc/stat` CPU load
 * `disabletrace` — truncates `/sys/kernel/tracing` files and stops tracing cmd services
-* `logd` — stops/starts logger services (`logd`, `traced`, `statsd`, `tcpdump`, `cnss_diag`, `subsystem_ramdump`, `charge_logger`, `wlan_logging`)
+* `logd` — stops/starts logger services via `ctl.stop`/`ctl.start` properties (`logd`, `traced`, `statsd`, `tcpdump`, `cnss_diag`, `subsystem_ramdump`, `charge_logger`, `wlan_logging`)
 
 ---
 
@@ -683,16 +676,17 @@ service access. Iterate until no `avc: denied` spam. See `sepolicyguide.md`.
 
 1. Generates AIDL bindings from `aidl/` into `$OUT_DIR/bindings.rs`
    (`rsbinder_aidl::Builder`).
-2. Requires `Cargo/binder_resolver.apk` (panics with a clear message otherwise).
-3. Reads `Config.toml` (`[PATHS]` + `[DEVICE]`) with a hand-rolled TOML section
-   parser (no runtime TOML dependency).
-4. Resolves every path (directory pass first, since `BASE_DIR` is the parent of
+2. Reads `Config.toml` (`[PATHS]` + `[DEVICE]`, with optional `AZENITH_SOC` env
+   override) using a hand-rolled TOML section parser (no runtime TOML
+   dependency).
+3. Resolves every path (directory pass first, since `BASE_DIR` is the parent of
    everything; file pass second; device pass third).
-5. Emits `$OUT_DIR/paths.rs` with one `pub(crate) const NAME: &str = "..."`
+4. Emits `$OUT_DIR/paths.rs` with one `pub(crate) const NAME: &str = "..."`
    per key — `include!`d by `src/common/paths.rs`.
-6. Normalises `[DEVICE] SOC` via `SOC_ALIASES` (names `none`/`mediatek`/
+5. Normalises `[DEVICE] SOC` via `SOC_ALIASES` (names `none`/`mediatek`/
    `snapdragon`/`exynos`/`unisoc`/`tensor` plus legacy `0`–`5`), warning on
-   legacy or unknown values.
+   legacy or unknown values, and emits `cargo:rustc-cfg=soc="<name>"` so only
+   the selected chipset is compiled into the binary.
 
 ---
 

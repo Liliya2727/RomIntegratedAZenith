@@ -31,13 +31,14 @@ SOC = "mediatek"   # mediatek | snapdragon | exynos | unisoc | tensor | none
 ### Compile
 
 ```sh
-./build_binary.sh             # release build
-./build_binary.sh --debug     # debug build
-./build_binary.sh --clean     # clean target first
+./build_binary.sh                  # release build (uses Config.toml)
+./build_binary.sh --soc snapdragon # override [DEVICE] SOC for this build
+./build_binary.sh --debug          # debug build
+./build_binary.sh --clean          # clean target first
 ./build_binary.sh --output /path/to/staging
 ```
 
-`build_binary.sh` builds the Binder Resolver APK (embedded via `include_bytes!`), compiles `azenith-service` for `aarch64-linux-android`, and stages it at `output/vendor.azenith-service`.
+`build_binary.sh` compiles `azenith-service` for `aarch64-linux-android` (with native VDEX/DEX transaction-code resolution and compile-time SoC `cfg` gating — no Gradle/Resolver APK needed) and stages it at `output/vendor.azenith-service`.
 
 ---
 
@@ -106,7 +107,6 @@ service AZenith /vendor/bin/hw/vendor.azenith-service
     group root system shell readproc sdcard_r sdcard_rw media_rw
     capabilities SYS_NICE DAC_OVERRIDE KILL SYS_ADMIN NET_ADMIN SYS_PTRACE
     disabled
-    socket zygote stream 660 root system
 
 on property:sys.boot_completed=1 && property:persist.sys.azenithIntg.state=1
     start AZenith
@@ -211,14 +211,13 @@ Default directory structure:
 BASE_DIR/                          # /data/vendor/AZenithInt (default)
 ├── .lock                          # instance lock (DAEMON_LOCK)
 ├── codes.<sdk>.<incremental>      # binder transaction code cache (CODES_CACHE)
-├── binder_resolver.apk            # extracted from the binary at runtime, then deleted
 ├── gamelist/
 │   ├── gamelist.txt               # game package list (GAMELIST_FILE)
 │   └── gamelistloaded             # first-boot scan marker (games-v1 <n>)
 └── API/                           # state store shared by all instances
     ├── current_profile            # applied profile mode number (0/1/2/3)
     ├── gameinfo                   # "<pkg> <pid> <uid>\nTime: HH:MM:SS\n"
-    ├── saved_governor               # "<boot_id>\n<gov>\n" (boot-ID tagged)
+    ├── saved_governor             # "<boot_id>\n<gov>\n" (boot-ID tagged)
     └── device_info.toml           # state store (profile, active app, screen, battery, ...)
 ```
 
@@ -226,8 +225,7 @@ BASE_DIR/                          # /data/vendor/AZenithInt (default)
 |---|---|---|
 | `.lock` | Daemon (`main.rs`) | Exclusive instance lock so only one daemon runs at a time. |
 | `disabletweak` (prop) | `persist.sys.azenithIntg.disabletweak` | `1` = block all tweaks (profile still decided, no sysfs/governor writes), `0` = normal tweak apply. Read at runtime by `daemon::profiler`. |
-| `codes.<sdk>.<incremental>` | `daemon::codes` | Binder transaction code cache per SDK/build so the resolver APK does not need to run on every boot. |
-| `binder_resolver.apk` | Extracted from binary (`include_bytes!`) | Used once to resolve transaction codes, then deleted. |
+| `codes.<sdk>.<incremental>` | `daemon::codes` | Binder transaction code cache per SDK/build (resolved natively from VDEX/DEX, with FNV-1a query marker). |
 | `gamelist/gamelist.txt` | `daemon::applist` (first boot) / user | One package name per line. Watched via inotify; changes automatically when edited. |
 | `gamelist/gamelistloaded` | `daemon::applist` | Marker that the first-boot game scan is done. Contains `games-v1 <n>`. Delete and reboot to rebuild the list from scratch. |
 | `API/current_profile` | Profiler worker | Currently applied profile mode as a number (`0`=none, `1`=performance, `2`=balanced, `3`=eco). |
@@ -271,7 +269,6 @@ service AZenith /vendor/bin/hw/vendor.azenith-service
     group root system shell readproc sdcard_r sdcard_rw media_rw
     capabilities SYS_NICE DAC_OVERRIDE KILL SYS_ADMIN NET_ADMIN SYS_PTRACE
     disabled
-    socket zygote stream 660 root system
 
 on property:sys.boot_completed=1 && property:persist.sys.azenithIntg.state=1
     start AZenith
@@ -287,7 +284,6 @@ on property:sys.boot_completed=1 && property:persist.sys.azenithIntg.state=1
 | Class | `main` | Starts with the main init class. |
 | User / Group | `root` / `root system shell readproc sdcard_r sdcard_rw media_rw` | Root access plus groups needed to read procfs, sysfs, and media storage. |
 | Capabilities | `SYS_NICE DAC_OVERRIDE KILL SYS_ADMIN NET_ADMIN SYS_PTRACE` | Needed for CPU tuning, killing background apps, sysfs/procfs writes, network admin, and process inspection. |
-| Socket | `zygote stream 660 root system` | Unix socket exposed to zygote-related components. |
 | State | `disabled` | Disabled by default; started by the property trigger below. |
 
 ### Start trigger
@@ -307,7 +303,7 @@ The daemon performs a root check at startup and exits with `run as root` if not 
 ### Service lifecycle
 
 1. `init` starts `AZenith` after boot completes and the state property is `1`.
-2. The daemon loads binder transaction codes from its embedded resolver APK, loads/watches `gamelist.txt`, and registers an `IProcessObserver` with the Activity Manager.
+2. The daemon resolves binder transaction codes natively from `boot-framework.vdex` / `framework.jar`, loads/watches `gamelist.txt`, and registers an `IProcessObserver` with the Activity Manager over `rsbinder`.
 3. It runs the boot-phase `initialize` profile, starts its binder thread pools, registers status callbacks (screen, battery saver, zen, battery), and seeds the process table.
 4. It then waits for AMS callbacks and applies performance/balanced/eco profiles as the foreground app and system status change.
 5. If the Activity Manager dies, the observer callback exits the process so `init` restarts it.
