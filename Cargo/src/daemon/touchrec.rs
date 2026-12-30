@@ -228,9 +228,25 @@ pub(crate) fn parse_recording(raw: &str) -> Option<TouchRecording> {
     Some(TouchRecording { max_x, max_y, duration_ms, events })
 }
 
+fn make_app_readable(path: &str) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o666));
+    if let Some(parent) = Path::new(path).parent() {
+        if let Ok(meta) = fs::metadata(parent) {
+            if let Ok(c) = std::ffi::CString::new(path) {
+                unsafe {
+                    libc::chown(c.as_ptr(), meta.uid(), meta.gid());
+                }
+            }
+        }
+    }
+}
+
 fn write_status(path: &str, msg: &str) {
     if !path.is_empty() {
-        let _ = fs::write(path, msg);
+        if fs::write(path, msg).is_ok() {
+            make_app_readable(path);
+        }
     }
 }
 
@@ -299,6 +315,11 @@ fn run_record_blocking(out_path: &str, status_path: &str, stop_flag_path: &str) 
             let start = match first_touch_at {
                 Some(t) => t,
                 None => {
+                    let is_touch_down = (ev.ev_type == EV_ABS && ev.code == ABS_MT_TRACKING_ID && ev.value >= 0)
+                        || (ev.ev_type == EV_KEY && ev.code == BTN_TOUCH && ev.value == 1);
+                    if !is_touch_down {
+                        continue;
+                    }
                     let now = Instant::now();
                     first_touch_at = Some(now);
                     write_status(status_path, "recording");
@@ -327,6 +348,7 @@ fn run_record_blocking(out_path: &str, status_path: &str, stop_flag_path: &str) 
         let _ = fs::create_dir_all(parent);
     }
     fs::write(out_path, json).map_err(|e| format!("write {out_path}: {e}"))?;
+    make_app_readable(out_path);
     write_status(status_path, "done");
     info!(comp::DAEMON, "touchrec saved {out_path} ({} ms)", rec.duration_ms);
     Ok(())
@@ -364,24 +386,12 @@ pub(crate) fn start_play(
     true
 }
 
-fn run_play_blocking(
-    file_path: &str,
-    speed: f32,
-    loop_count: i32,
-    stop_flag_path: &str,
-) -> Result<(), String> {
-    let raw = fs::read_to_string(file_path).map_err(|e| format!("read {file_path}: {e}"))?;
-    let rec = parse_recording(&raw).ok_or_else(|| "Invalid macro JSON".to_string())?;
-    if rec.events.is_empty() {
-        return Ok(());
-    }
-
-    let mut uinput = OpenOptions::new()
+fn open_uinput_fallback(max_x: i32, max_y: i32) -> Result<fs::File, String> {
+    let uinput = OpenOptions::new()
         .write(true)
         .open("/dev/uinput")
         .map_err(|e| format!("open /dev/uinput: {e}"))?;
     let fd = uinput.as_raw_fd();
-
     unsafe {
         libc::ioctl(fd, UI_SET_EVBIT as _, EV_SYN as libc::c_int);
         libc::ioctl(fd, UI_SET_EVBIT as _, EV_KEY as libc::c_int);
@@ -401,8 +411,8 @@ fn run_play_blocking(
         let abs_setups = [
             (ABS_MT_SLOT, 0, 9),
             (ABS_MT_TRACKING_ID, 0, 65535),
-            (ABS_MT_POSITION_X, 0, rec.max_x.max(1)),
-            (ABS_MT_POSITION_Y, 0, rec.max_y.max(1)),
+            (ABS_MT_POSITION_X, 0, max_x.max(1)),
+            (ABS_MT_POSITION_Y, 0, max_y.max(1)),
             (ABS_MT_TOUCH_MAJOR, 0, 255),
             (ABS_MT_PRESSURE, 0, 255),
         ];
@@ -424,13 +434,52 @@ fn run_play_blocking(
         libc::ioctl(fd, UI_DEV_SETUP as _, &dev_setup);
         libc::ioctl(fd, UI_DEV_CREATE as _);
     }
-
     thread::sleep(Duration::from_millis(80));
+    Ok(uinput)
+}
+
+fn run_play_blocking(
+    file_path: &str,
+    speed: f32,
+    loop_count: i32,
+    stop_flag_path: &str,
+) -> Result<(), String> {
+    let raw = fs::read_to_string(file_path).map_err(|e| format!("read {file_path}: {e}"))?;
+    let rec = parse_recording(&raw).ok_or_else(|| "Invalid macro JSON".to_string())?;
+    if rec.events.is_empty() {
+        return Ok(());
+    }
+
+    // Prefer writing directly to the physical touchscreen evdev (so Android's
+    // InputReader routes touches to the active display with zero .idc issues).
+    // Offset MT slots by +5 on physical evdev so real fingers (slots 0..4) don't collide.
+    let phys_open = find_touchscreen_dev().and_then(|(dev_path, _, _)| {
+        OpenOptions::new().read(true).write(true).open(&dev_path).ok().map(|f| (f, dev_path))
+    });
+
+    let (mut dev_file, is_uinput, slot_offset) = match phys_open {
+        Some((f, path)) => {
+            info!(comp::DAEMON, "touchrec play via physical evdev {path}");
+            (f, false, 5i32)
+        }
+        None => {
+            let f = open_uinput_fallback(rec.max_x, rec.max_y)?;
+            info!(comp::DAEMON, "touchrec play via /dev/uinput fallback");
+            (f, true, 0i32)
+        }
+    };
+    let fd = dev_file.as_raw_fd();
+
     let infinite = loop_count <= 0;
     let mut done_loops = 0i32;
+    let mut tracking_base = 40_000i32;
 
     'outer: while infinite || done_loops < loop_count {
         let loop_start = Instant::now();
+        if !is_uinput {
+            // Ensure first frame targets our offset slot even if recording omitted initial ABS_MT_SLOT
+            emit_uinput(fd, EV_ABS, ABS_MT_SLOT, slot_offset);
+        }
         for &(t_us, ev_type, code, value) in &rec.events {
             if STOP_SIGNAL.load(Ordering::Acquire)
                 || (!stop_flag_path.is_empty() && Path::new(stop_flag_path).exists())
@@ -442,18 +491,40 @@ fn run_play_blocking(
             if target_us > elapsed_us {
                 thread::sleep(Duration::from_micros(target_us - elapsed_us));
             }
-            emit_uinput(fd, ev_type, code, value);
+            let out_val = if !is_uinput && ev_type == EV_ABS && code == ABS_MT_SLOT {
+                (value.clamp(0, 4) + slot_offset).min(9)
+            } else if !is_uinput && ev_type == EV_ABS && code == ABS_MT_TRACKING_ID && value >= 0 {
+                tracking_base = tracking_base.wrapping_add(1).abs().max(10_000);
+                tracking_base
+            } else if !is_uinput && ev_type == EV_KEY && code == BTN_TOUCH && value == 0 {
+                // Skip BTN_TOUCH=0 on physical evdev so we don't cancel a real finger
+                continue;
+            } else {
+                value
+            };
+            emit_uinput(fd, ev_type, code, out_val);
         }
         done_loops += 1;
     }
 
-    // Always emit a clean touch release before destroying virtual device.
-    emit_uinput(fd, EV_ABS, ABS_MT_TRACKING_ID, -1);
-    emit_uinput(fd, EV_KEY, BTN_TOUCH, 0);
-    emit_uinput(fd, EV_SYN, SYN_REPORT, 0);
-    let _ = uinput.flush();
-    unsafe {
-        libc::ioctl(fd, UI_DEV_DESTROY as _);
+    // Always emit clean release for all playback slots before finishing.
+    if is_uinput {
+        emit_uinput(fd, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        emit_uinput(fd, EV_KEY, BTN_TOUCH, 0);
+        emit_uinput(fd, EV_SYN, SYN_REPORT, 0);
+    } else {
+        for slot in slot_offset..=9 {
+            emit_uinput(fd, EV_ABS, ABS_MT_SLOT, slot);
+            emit_uinput(fd, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        }
+        emit_uinput(fd, EV_ABS, ABS_MT_SLOT, 0);
+        emit_uinput(fd, EV_SYN, SYN_REPORT, 0);
+    }
+    let _ = dev_file.flush();
+    if is_uinput {
+        unsafe {
+            libc::ioctl(fd, UI_DEV_DESTROY as _);
+        }
     }
     Ok(())
 }

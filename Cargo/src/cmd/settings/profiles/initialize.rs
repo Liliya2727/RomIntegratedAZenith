@@ -24,8 +24,28 @@ pub fn apply_scheme_config(force_neutral: bool) {
     let Some([r, g, b, s]) = schemeconfig() else {
         return;
     };
-    if !force_neutral && [r, g, b, s] == SCHEME_DEFAULT {
-        log_info(comp::SETTINGS_PROFILE, "schemeconfig neutral, leaving display untouched");
+    if [r, g, b, s] == SCHEME_DEFAULT {
+        if !force_neutral {
+            log_info(comp::SETTINGS_PROFILE, "schemeconfig neutral, leaving display untouched");
+            return;
+        }
+        let done_reset = sf_binder_transact(1015, |p| {
+            let _ = p.write(&0i32);
+        });
+        if !done_reset {
+            let _ = Command::new("/system/bin/service")
+                .args(["call", "SurfaceFlinger", "1015", "i32", "0"])
+                .status();
+        }
+        let done_sat = sf_binder_transact(1022, |p| {
+            let _ = p.write(&1.0f32);
+        });
+        if !done_sat {
+            let _ = Command::new("/system/bin/service")
+                .args(["call", "SurfaceFlinger", "1022", "f", "1.0"])
+                .status();
+        }
+        log_info(comp::SETTINGS_PROFILE, "color scheme reset to neutral");
         return;
     }
     let r = r as f32 / 1000.0;
@@ -46,7 +66,7 @@ pub fn apply_scheme_config(force_neutral: bool) {
         }
     });
     if !done_matrix {
-        let _ = Command::new("service").args([
+        let _ = Command::new("/system/bin/service").args([
             "call", "SurfaceFlinger", "1015", "i32", "1",
             "f", &r.to_string(), "f", "0", "f", "0", "f", "0",
             "f", "0", "f", &g.to_string(), "f", "0", "f", "0",
@@ -59,7 +79,7 @@ pub fn apply_scheme_config(force_neutral: bool) {
         let _ = p.write(&s);
     });
     if !done_sat {
-        let _ = Command::new("service").args([
+        let _ = Command::new("/system/bin/service").args([
             "call", "SurfaceFlinger", "1022", "f", &s.to_string(),
         ]).status();
     }
