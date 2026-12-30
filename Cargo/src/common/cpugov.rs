@@ -40,12 +40,13 @@ pub(crate) fn saved() -> String {
     lines.next().unwrap_or_default().trim().to_string()
 }
 
-/// Remember `gov` as the governor to restore, overwriting any previous value.
+/// Remember `gov` as the baseline governor to restore when returning to
+/// `balanced`.
 ///
-/// Called on every entry into `performance`/`eco`, so what is held is always the
-/// governor that was in place *just before this mode switch*. Every mode change
-/// therefore re-anchors `balanced` to the governor the kernel was on between two
-/// modes — not to whatever the first switch after boot saw.
+/// Called at startup and whenever switching into `performance`/`eco` from a
+/// non-mode governor, so manual user governor changes made while in `balanced`
+/// are preserved without letting `"performance"`/`"powersave"` overwrite the
+/// baseline.
 pub(crate) fn save(gov: &str) {
     let gov = gov.trim();
     if gov.is_empty() { return; }

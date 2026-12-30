@@ -473,9 +473,9 @@ pub fn mediatek_performance() {
 
     // Re-apply and lock PPM hard_userlimit + cpufreq scaling_min/max after
     // PPM_POLICY_THERMAL/FORCE_LIMIT/USER_LIMIT are disabled so all clusters
-    // stay pinned at cpuinfo_max_freq.
+    // stay pinned at cpuinfo_max_freq, respecting custom_performance_cpu_gov.
     setgamefreqppm();
-    setgov("performance");
+    setgov(&resolve_performance_governor(false));
 }
 
 pub fn mediatek_powersave() {

@@ -68,11 +68,10 @@ pub fn initialize() {
         }
     }
 
-    // Initialize CPU governor & renderer. The governor goes through the same
-    // resolve/apply path as the balanced profile: `custom_default_cpu_gov` if the
-    // user set one, otherwise the kernel baseline is adopted as-is (nothing is
-    // saved yet at this point).
-    apply_balanced_governor();
+    // Initialize CPU governor & renderer: capture a non-performance baseline
+    // at startup (falling back via scaling_available_governors if the kernel
+    // booted on "performance").
+    init_cpu_governor();
     init_renderer();
 
     // I/O Tweaks

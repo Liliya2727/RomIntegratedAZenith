@@ -41,8 +41,8 @@ const TWEAKS: CommonTweaks = CommonTweaks {
 pub fn performance_profile() {
     let lite_mode = get_litemode();
 
-    // 2. Governor: save the baseline once, then switch to performance
-    apply_performance_governor();
+    // 2. Governor: refresh baseline if non-mode, then switch (respecting lite_mode)
+    apply_performance_governor(lite_mode);
 
     // 4. CPU frequency
     apply_cpu_freq(CpuFreqMode::MaxAvailable);
