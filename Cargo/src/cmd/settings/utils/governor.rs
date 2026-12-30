@@ -23,7 +23,7 @@
 use std::fs;
 
 use crate::cmd::settings::utils::common_chmod as chmod;
-use crate::cmd::settings::utils::{getprop, log_info, resetprop, setprop};
+use crate::cmd::settings::utils::{getprop, log_info};
 use crate::common::cpugov;
 use crate::common::log::{comp, warn};
 
@@ -259,57 +259,7 @@ pub(crate) fn apply_powersave_governor() {
 }
 
 pub(crate) fn setrender(renderer: &str) {
-    if renderer == "default" || renderer.is_empty() {
-        setprop("debug.hwui.renderer", "");
-        setprop("debug.renderengine.backend", "");
-        setprop("debug.hwui.render_thread", "");
-        setprop("debug.skia.threaded_mode", "");
-        resetprop("ro.hwui.use_vulkan", "");
-
-        log_info(comp::SETTINGS_RENDERER, "reset to default");
-        return;
-    }
-
-    setprop("debug.hwui.renderer", renderer);
-
-    if renderer.contains("threaded") {
-        setprop("debug.hwui.render_thread", "true");
-        if renderer.contains("skia") {
-            setprop("debug.skia.threaded_mode", "true");
-        } else {
-            setprop("debug.skia.threaded_mode", "false");
-        }
-    } else {
-        setprop("debug.hwui.render_thread", "false");
-        setprop("debug.skia.threaded_mode", "false");
-    }
-
-    match renderer {
-        "skiavk" | "skiavkthreaded" | "vulkan" => {
-            setprop("debug.renderengine.backend", "vulkan");
-            resetprop("ro.hwui.use_vulkan", "true");
-        }
-        "skiagl" | "skiaglthreaded" | "gles" | "opengl" | "openglthreaded" => {
-            setprop("debug.renderengine.backend", "gles");
-            resetprop("ro.hwui.use_vulkan", "false");
-        }
-        "software" => {
-            setprop("debug.renderengine.backend", "");
-            resetprop("ro.hwui.use_vulkan", "false");
-        }
-        _ => {
-            if renderer.contains("vk") || renderer.contains("vulkan") {
-                setprop("debug.renderengine.backend", "vulkan");
-                resetprop("ro.hwui.use_vulkan", "true");
-            } else if renderer.contains("gl") || renderer.contains("gles") {
-                setprop("debug.renderengine.backend", "gles");
-                resetprop("ro.hwui.use_vulkan", "false");
-            } else {
-                setprop("debug.renderengine.backend", "");
-            }
-        }
-    }
-    log_info(comp::SETTINGS_RENDERER, &format!("renderer applied renderer={}", renderer));
+    crate::cmd::utility::setrender(renderer);
 }
 
 pub(crate) fn init_renderer() {

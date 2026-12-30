@@ -33,6 +33,12 @@ pub(crate) fn trim() {
     fstrim();
 }
 
+/// In-process entry shared with `cmd::settings` so renderer mapping lives in
+/// one place.
+pub(crate) fn setrender(renderer: &str) {
+    utils::setrender(renderer);
+}
+
 /// Run one utility function. `args` are the arguments *after* the subcommand
 /// name (`sys.azenith-service utilityconf <function> ...`).
 pub(crate) fn run(args: &[String]) {

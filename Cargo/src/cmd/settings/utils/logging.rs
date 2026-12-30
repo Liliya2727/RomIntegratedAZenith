@@ -24,6 +24,7 @@ pub(crate) fn log_debug(component: &str, message: &str) {
 }
 
 /// An operation failed and needs attention. Include path/value/error context.
+#[allow(dead_code)]
 pub(crate) fn log_error(component: &str, message: &str) {
     log_write(Lv::Error, component, message);
 }

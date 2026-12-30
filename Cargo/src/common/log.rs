@@ -61,6 +61,7 @@ pub(crate) mod comp {
     pub(crate) const SETTINGS_CPU: &str = "cmd.settings.cpu";
     pub(crate) const SETTINGS_RENDERER: &str = "cmd.settings.renderer";
     pub(crate) const SETTINGS_SYSFS: &str = "cmd.settings.sysfs";
+    #[allow(dead_code)]
     pub(crate) const SETTINGS_PROP: &str = "cmd.settings.prop";
     pub(crate) const SETTINGS_APPS: &str = "cmd.settings.apps";
     pub(crate) const SETTINGS_PROFILE: &str = "cmd.settings.profile";

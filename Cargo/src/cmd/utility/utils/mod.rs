@@ -143,9 +143,69 @@ pub(crate) fn restartservice() {
     }
 }
 
-/// Apply a HWUI renderer selection (or reset it back to the platform default).
+/// Map a renderer selection (`skiavk`, `skiavkthreaded`, `skiagl`,
+/// `skiaglthreaded`, plus legacy aliases) to
+/// `(debug.hwui.renderer, debug.renderengine.backend, ro.hwui.use_vulkan)`.
+pub(crate) fn resolve_renderer_props(
+    renderer: &str,
+    sdk: u32,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    let key = renderer.trim().to_ascii_lowercase();
+    if key.is_empty() || key == "default" {
+        return None;
+    }
+
+    let is_android_12_plus = sdk >= 31;
+    match key.as_str() {
+        "skiavk" | "vulkan" => Some((
+            "skiavk",
+            if is_android_12_plus { "skiavk" } else { "vulkan" },
+            "true",
+        )),
+        "skiavkthreaded" => Some((
+            "skiavk",
+            if is_android_12_plus { "skiavkthreaded" } else { "vulkan" },
+            "true",
+        )),
+        "skiagl" | "gles" | "opengl" | "openglthreaded" => Some((
+            "skiagl",
+            if is_android_12_plus { "skiagl" } else { "gles" },
+            "false",
+        )),
+        "skiaglthreaded" => Some((
+            "skiagl",
+            if is_android_12_plus { "skiaglthreaded" } else { "gles" },
+            "false",
+        )),
+        other => {
+            if other.contains("vk") || other.contains("vulkan") {
+                Some((
+                    "skiavk",
+                    if is_android_12_plus { "skiavk" } else { "vulkan" },
+                    "true",
+                ))
+            } else if other.contains("gl") || other.contains("gles") {
+                Some((
+                    "skiagl",
+                    if is_android_12_plus { "skiagl" } else { "gles" },
+                    "false",
+                ))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Apply a HWUI + RenderEngine renderer selection (or reset to platform default).
 pub(crate) fn setrender(renderer: &str) {
-    if renderer == "default" || renderer.is_empty() {
+    let sdk = prop::getprop("ro.build.version.sdk")
+        .trim()
+        .parse::<u32>()
+        .unwrap_or(31);
+
+    let Some((hwui_renderer, re_backend, use_vulkan)) = resolve_renderer_props(renderer, sdk)
+    else {
         prop::setprop("debug.hwui.renderer", "");
         prop::setprop("debug.renderengine.backend", "");
         prop::setprop("debug.hwui.render_thread", "");
@@ -154,47 +214,52 @@ pub(crate) fn setrender(renderer: &str) {
 
         log_info(comp::UTILITY_RENDERER, "resetting renderers to default");
         return;
+    };
+
+    prop::setprop("debug.hwui.renderer", hwui_renderer);
+    prop::setprop("debug.renderengine.backend", re_backend);
+    prop::resetprop("ro.hwui.use_vulkan", use_vulkan);
+
+    log_info(
+        comp::UTILITY_RENDERER,
+        &format!(
+            "renderer applied requested={} hwui={} renderengine={} sdk={}",
+            renderer, hwui_renderer, re_backend, sdk
+        ),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_renderer_props;
+
+    #[test]
+    fn default_and_empty_reset_renderer() {
+        assert_eq!(resolve_renderer_props("default", 34), None);
+        assert_eq!(resolve_renderer_props("", 30), None);
     }
 
-    prop::setprop("debug.hwui.renderer", renderer);
-
-    if renderer.contains("threaded") {
-        prop::setprop("debug.hwui.render_thread", "true");
-        prop::setprop(
-            "debug.skia.threaded_mode",
-            if renderer.contains("skia") { "true" } else { "false" },
+    #[test]
+    fn android_12_plus_maps_four_renderers() {
+        assert_eq!(resolve_renderer_props("skiavk", 34), Some(("skiavk", "skiavk", "true")));
+        assert_eq!(
+            resolve_renderer_props("skiavkthreaded", 34),
+            Some(("skiavk", "skiavkthreaded", "true"))
         );
-    } else {
-        prop::setprop("debug.hwui.render_thread", "false");
-        prop::setprop("debug.skia.threaded_mode", "false");
+        assert_eq!(resolve_renderer_props("skiagl", 31), Some(("skiagl", "skiagl", "false")));
+        assert_eq!(
+            resolve_renderer_props("skiaglthreaded", 31),
+            Some(("skiagl", "skiaglthreaded", "false"))
+        );
     }
 
-    match renderer {
-        "skiavk" | "skiavkthreaded" | "vulkan" => {
-            prop::setprop("debug.renderengine.backend", "vulkan");
-            prop::resetprop("ro.hwui.use_vulkan", "true");
-        }
-        "skiagl" | "skiaglthreaded" | "gles" | "opengl" | "openglthreaded" => {
-            prop::setprop("debug.renderengine.backend", "gles");
-            prop::resetprop("ro.hwui.use_vulkan", "false");
-        }
-        "software" => {
-            prop::setprop("debug.renderengine.backend", "");
-            prop::resetprop("ro.hwui.use_vulkan", "false");
-        }
-        _ => {
-            if renderer.contains("vk") || renderer.contains("vulkan") {
-                prop::setprop("debug.renderengine.backend", "vulkan");
-                prop::resetprop("ro.hwui.use_vulkan", "true");
-            } else if renderer.contains("gl") || renderer.contains("gles") {
-                prop::setprop("debug.renderengine.backend", "gles");
-                prop::resetprop("ro.hwui.use_vulkan", "false");
-            } else {
-                prop::setprop("debug.renderengine.backend", "");
-            }
-        }
+    #[test]
+    fn android_10_11_uses_legacy_renderengine_backends() {
+        assert_eq!(resolve_renderer_props("skiavk", 30), Some(("skiavk", "vulkan", "true")));
+        assert_eq!(resolve_renderer_props("skiavkthreaded", 29), Some(("skiavk", "vulkan", "true")));
+        assert_eq!(resolve_renderer_props("skiagl", 30), Some(("skiagl", "gles", "false")));
+        assert_eq!(resolve_renderer_props("skiaglthreaded", 30), Some(("skiagl", "gles", "false")));
     }
-    log_info(comp::UTILITY_RENDERER, &format!("renderer applied renderer={}", renderer));
 }
 
 /// Print `true`/`false` and exit 0/1 — the caller reads the exit status, not
