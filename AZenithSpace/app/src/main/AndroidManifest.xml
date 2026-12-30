@@ -79,6 +79,8 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="com.android.azenithspace.ACTION_SHOW_SIDEPANEL" />
+                <action android:name="com.android.azenithspace.ACTION_PROFILE_CHANGED" />
+                <action android:name="com.android.azenithspace.ACTION_RESHOW_PROFILE" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.PACKAGE_ADDED" />

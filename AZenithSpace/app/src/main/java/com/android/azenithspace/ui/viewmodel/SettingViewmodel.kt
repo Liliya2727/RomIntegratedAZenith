@@ -91,6 +91,30 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _uiState.value = _uiState.value.copy(profileNotifications = enabled)
         viewModelScope.launch(Dispatchers.IO) {
             ConfigUtils.setBool("profile_notifications", enabled)
+            val app = getApplication<Application>()
+            if (!enabled) {
+                com.android.azenithspace.SidePanelReceiver.cancelProfileNotification(app)
+            } else {
+                val mode = RomAZenithClient.getProfile()
+                val title = when (mode) {
+                    1 -> "Performance Profile"
+                    2 -> "Balanced Profile"
+                    3 -> "ECO Mode"
+                    else -> return@launch
+                }
+                val isAuto = RomAZenithClient.isAutoMode()
+                val msg = if (!isAuto) "Manual Mode" else when (mode) {
+                    1 -> "Performance active"
+                    3 -> "Battery saver active"
+                    else -> "Normal usage"
+                }
+                com.android.azenithspace.SidePanelReceiver.postProfileNotification(
+                    context = app,
+                    title = title,
+                    message = msg,
+                    chrono = mode == 1
+                )
+            }
         }
     }
 

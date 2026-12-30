@@ -192,16 +192,19 @@ fn apply(mode: u8, active: &Option<(String, BTreeSet<i32>)>, why: &str) {
     write_gameinfo(active);
     write_atomic(PROFILE_FILE, &format!("{mode}\n"));
     queue_profile(mode);
-    broadcast_profile_change(mode, active);
+    broadcast_profile_change(mode, active, is_auto_mode());
 }
 
-fn broadcast_profile_change(mode: u8, active: &Option<(String, BTreeSet<i32>)>) {
+fn broadcast_profile_change(mode: u8, active: &Option<(String, BTreeSet<i32>)>, is_auto: bool) {
     let mode_str = mode_name(mode);
+    let mode_num = mode.to_string();
+    let auto_str = if is_auto { "true" } else { "false" };
     let pkg_opt = match active {
         Some((pkg, _)) if !pkg.is_empty() && pkg != "NULL" => Some(pkg.clone()),
         _ => None,
     };
     std::thread::spawn(move || {
+        // 1. Existing ROM overlay broadcast
         let mut cmd = std::process::Command::new("/system/bin/am");
         cmd.env("PATH", crate::common::shell::PATH)
             .args([
@@ -212,10 +215,30 @@ fn broadcast_profile_change(mode: u8, active: &Option<(String, BTreeSet<i32>)>) 
                 "--es", "category", "azenith",
                 "--es", "profile", mode_str,
             ]);
-        if let Some(pkg) = pkg_opt {
-            cmd.args(["--es", "pkg", &pkg]);
+        if let Some(ref pkg) = pkg_opt {
+            cmd.args(["--es", "pkg", pkg]);
         }
         let _ = cmd
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+
+        // 2. AZenithSpace profile notification + auto-switch toast + sidepanel trigger
+        let mut space_cmd = std::process::Command::new("/system/bin/am");
+        space_cmd.env("PATH", crate::common::shell::PATH)
+            .args([
+                "broadcast",
+                "--user", "0",
+                "-a", "com.android.azenithspace.ACTION_PROFILE_CHANGED",
+                "-n", "com.android.azenithspace/.SidePanelReceiver",
+                "--es", "profile", mode_str,
+                "--ei", "mode", &mode_num,
+                "--ez", "auto", auto_str,
+            ]);
+        if let Some(ref pkg) = pkg_opt {
+            space_cmd.args(["--es", "pkg", pkg]);
+        }
+        let _ = space_cmd
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
