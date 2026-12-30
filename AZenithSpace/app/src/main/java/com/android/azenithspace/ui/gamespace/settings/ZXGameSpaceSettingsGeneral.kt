@@ -416,8 +416,11 @@ internal fun SettingsGeneralPane(
                     summary = stringResource(R.string.restart_service_desc),
                     onClick = {
                         coroutineScope.launch(Dispatchers.IO) {
-                            val ok = RomAZenithClient.isAvailable() &&
+                            val ok = RomAZenithClient.isAvailable() && if (RomAZenithClient.isAutoMode()) {
+                                RomAZenithClient.setAutoMode(true)
+                            } else {
                                 RomAZenithClient.setProfile(RomAZenithClient.getProfile())
+                            }
                             withContext(Dispatchers.Main) {
                                 statusFeedback = if (ok) {
                                     context.getString(R.string.toast_restarting_service)

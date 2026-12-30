@@ -271,7 +271,7 @@ object ZXSidePanelConfigStore {
             val outFile = File(shareDir, suggestedTouchMacroFileName(item))
             outFile.writeText(payload)
 
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", outFile)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "application/json"
                 putExtra(Intent.EXTRA_STREAM, uri)

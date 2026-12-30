@@ -18,6 +18,7 @@ mod balanced;
 mod common;
 mod eco;
 mod initialize;
+pub use initialize::apply_scheme_config;
 mod performance;
 
 pub use balanced::balanced_profile;

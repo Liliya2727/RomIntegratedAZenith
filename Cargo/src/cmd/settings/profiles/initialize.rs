@@ -15,6 +15,58 @@ fn sf_binder_transact(code: u32, fill: impl FnOnce(&mut rsbinder::Parcel)) -> bo
     crate::daemon::rbinder::transact("SurfaceFlinger", &sf, code, fill).is_some()
 }
 
+/// Apply `persist.sys.azenithConfIntg.schemeconfig` to SurfaceFlinger (`1015`
+/// color matrix + `1022` saturation) via direct `rsbinder` (with `service call`
+/// fallback). When `force_neutral` is `false` (boot), neutral `1000 1000 1000 1000`
+/// leaves the display untouched; when `true` (runtime reset from UI), neutral
+/// explicitly resets the matrix & saturation back to `1.0`.
+pub fn apply_scheme_config(force_neutral: bool) {
+    let Some([r, g, b, s]) = schemeconfig() else {
+        return;
+    };
+    if !force_neutral && [r, g, b, s] == SCHEME_DEFAULT {
+        log_info(comp::SETTINGS_PROFILE, "schemeconfig neutral, leaving display untouched");
+        return;
+    }
+    let r = r as f32 / 1000.0;
+    let g = g as f32 / 1000.0;
+    let b = b as f32 / 1000.0;
+    let s = s as f32 / 1000.0;
+
+    let matrix = [
+        r, 0.0, 0.0, 0.0,
+        0.0, g, 0.0, 0.0,
+        0.0, 0.0, b, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let done_matrix = sf_binder_transact(1015, |p| {
+        let _ = p.write(&1i32);
+        for v in matrix {
+            let _ = p.write(&v);
+        }
+    });
+    if !done_matrix {
+        let _ = Command::new("service").args([
+            "call", "SurfaceFlinger", "1015", "i32", "1",
+            "f", &r.to_string(), "f", "0", "f", "0", "f", "0",
+            "f", "0", "f", &g.to_string(), "f", "0", "f", "0",
+            "f", "0", "f", "0", "f", &b.to_string(), "f", "0",
+            "f", "0", "f", "0", "f", "0", "f", "1",
+        ]).status();
+    }
+
+    let done_sat = sf_binder_transact(1022, |p| {
+        let _ = p.write(&s);
+    });
+    if !done_sat {
+        let _ = Command::new("service").args([
+            "call", "SurfaceFlinger", "1022", "f", &s.to_string(),
+        ]).status();
+    }
+
+    log_info(comp::SETTINGS_PROFILE, &format!("color scheme applied rgb={r} {g} {b} sat={s}"));
+}
+
 pub fn initialize() {
     // Initial kernel panics & sync
     for param in &["panic", "panic_on_warn", "panic_on_oops", "softlockup_panic"] {
@@ -24,49 +76,7 @@ pub fn initialize() {
 
     // Display / SurfaceFlinger config. `None` means the property carries a scheme
     // the daemon cannot resolve (e.g. a custom one) and must be left alone.
-    if let Some([r, g, b, s]) = schemeconfig() {
-        if [r, g, b, s] == SCHEME_DEFAULT {
-            log_info(comp::SETTINGS_PROFILE, "schemeconfig neutral, leaving display untouched");
-        } else {
-            let r = r as f32 / 1000.0;
-            let g = g as f32 / 1000.0;
-            let b = b as f32 / 1000.0;
-            let s = s as f32 / 1000.0;
-
-            let matrix = [
-                r, 0.0, 0.0, 0.0,
-                0.0, g, 0.0, 0.0,
-                0.0, 0.0, b, 0.0,
-                0.0, 0.0, 0.0, 1.0,
-            ];
-            let done_matrix = sf_binder_transact(1015, |p| {
-                let _ = p.write(&1i32);
-                for v in matrix {
-                    let _ = p.write(&v);
-                }
-            });
-            if !done_matrix {
-                let _ = Command::new("service").args([
-                    "call", "SurfaceFlinger", "1015", "i32", "1",
-                    "f", &r.to_string(), "f", "0", "f", "0", "f", "0",
-                    "f", "0", "f", &g.to_string(), "f", "0", "f", "0",
-                    "f", "0", "f", "0", "f", &b.to_string(), "f", "0",
-                    "f", "0", "f", "0", "f", "0", "f", "1",
-                ]).status();
-            }
-
-            let done_sat = sf_binder_transact(1022, |p| {
-                let _ = p.write(&s);
-            });
-            if !done_sat {
-                let _ = Command::new("service").args([
-                    "call", "SurfaceFlinger", "1022", "f", &s.to_string(),
-                ]).status();
-            }
-
-            log_info(comp::SETTINGS_PROFILE, &format!("color scheme applied rgb={r} {g} {b} sat={s}"));
-        }
-    }
+    apply_scheme_config(false);
 
     // Initialize CPU governor & renderer: capture a non-performance baseline
     // at startup (falling back via scaling_available_governors if the kernel

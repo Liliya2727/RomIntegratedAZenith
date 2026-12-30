@@ -18,8 +18,29 @@ pub(crate) const IFACE_VERSION: i32 = 4;
 
 const SERVICE_NAME: &str = "vendor.azenith.IAZenithService/default";
 
+const CONF_PREFIX: &str = "persist.sys.azenithConfIntg.";
+const INTG_PREFIX: &str = "persist.sys.azenithIntg.";
+
 fn valid_config_key(key: &str) -> bool {
     !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Resolve an AIDL config key to a validated `persist.sys.azenith*` property.
+/// Accepts either:
+/// - bare key (`"litemode"`) -> `"persist.sys.azenithConfIntg.litemode"`
+/// - full `persist.sys.azenithConfIntg.<key>`
+/// - full `persist.sys.azenithIntg.<key>` (rejecting `"state"` on write)
+fn resolve_config_prop(key: &str, allow_state: bool) -> Option<String> {
+    if let Some(suffix) = key.strip_prefix(CONF_PREFIX) {
+        return valid_config_key(suffix).then(|| key.to_string());
+    }
+    if let Some(suffix) = key.strip_prefix(INTG_PREFIX) {
+        if !allow_state && suffix == "state" {
+            return None;
+        }
+        return valid_config_key(suffix).then(|| key.to_string());
+    }
+    valid_config_key(key).then(|| format!("{CONF_PREFIX}{key}"))
 }
 
 struct AZenithService;
@@ -42,11 +63,16 @@ impl IAZenithService for AZenithService {
     }
 
     fn setConfig(&self, key: &str, value: &str) -> BinderResult<bool> {
-        if !valid_config_key(key) {
+        let Some(prop) = resolve_config_prop(key, false) else {
             error!(comp::DAEMON, "aidl: rejected config key '{key}'");
             return Ok(false);
+        };
+        crate::common::prop::setprop(&prop, value);
+        if prop == "persist.sys.azenithConfIntg.schemeconfig" {
+            std::thread::spawn(|| {
+                crate::cmd::settings::apply_scheme_config(true);
+            });
         }
-        crate::common::prop::setprop(&format!("persist.sys.azenithConfIntg.{key}"), value);
         Ok(true)
     }
 
@@ -67,10 +93,10 @@ impl IAZenithService for AZenithService {
     }
 
     fn getConfig(&self, key: &str) -> BinderResult<String> {
-        if !valid_config_key(key) {
+        let Some(prop) = resolve_config_prop(key, true) else {
             return Ok(String::new());
-        }
-        Ok(crate::common::prop::getprop(&format!("persist.sys.azenithConfIntg.{key}")))
+        };
+        Ok(crate::common::prop::getprop(&prop))
     }
 
     fn setProfile(&self, mode: i32) -> BinderResult<bool> {
@@ -136,5 +162,34 @@ pub(crate) fn start_binder_server() {
     match hub::add_service(SERVICE_NAME, binder.as_binder()) {
         Ok(()) => info!(comp::DAEMON, "aidl: service registered as {SERVICE_NAME}"),
         Err(e) => error!(comp::DAEMON, "aidl: add_service failed: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_config_prop;
+
+    #[test]
+    fn resolves_bare_and_prefixed_keys() {
+        assert_eq!(
+            resolve_config_prop("litemode", false).as_deref(),
+            Some("persist.sys.azenithConfIntg.litemode")
+        );
+        assert_eq!(
+            resolve_config_prop("persist.sys.azenithConfIntg.schemeconfig", false).as_deref(),
+            Some("persist.sys.azenithConfIntg.schemeconfig")
+        );
+        assert_eq!(
+            resolve_config_prop("persist.sys.azenithIntg.custom_default_cpu_gov", false).as_deref(),
+            Some("persist.sys.azenithIntg.custom_default_cpu_gov")
+        );
+        assert_eq!(resolve_config_prop("persist.sys.azenithIntg.state", false), None);
+        assert_eq!(
+            resolve_config_prop("persist.sys.azenithIntg.state", true).as_deref(),
+            Some("persist.sys.azenithIntg.state")
+        );
+        assert_eq!(resolve_config_prop("ro.build.version", false), None);
+        assert_eq!(resolve_config_prop("bad.key", false), None);
+        assert_eq!(resolve_config_prop("", false), None);
     }
 }

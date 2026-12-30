@@ -26,6 +26,7 @@
 
 mod chipsets;
 mod profiles;
+pub use profiles::apply_scheme_config;
 mod utils;
 
 use std::path::Path;
