@@ -10,10 +10,8 @@ activity-compose = "1.13.0"
 lifecycle = "2.11.1"
 navigation = "2.9.8"
 haze = "2.1.0"
-backdrop = "2.0.2"
 coil = "2.7.0"
 profileinstaller = "1.4.1"
-miuix = "0.9.5-rc06"
 library = "1.2.1"
 composeMarkdown = "0.7.3"
 aboutLibraries = "15.3.0"
@@ -41,8 +39,6 @@ androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profi
 haze = { module = "dev.chrisbanes.haze:haze-android", version.ref = "haze" }
 haze-blur = { module = "dev.chrisbanes.haze:haze-blur", version.ref = "haze" }
 haze-blur-material3 = { module = "dev.chrisbanes.haze:haze-blur-material3", version.ref = "haze" }
-kyant-backdrop = { module = "io.github.kyant0:backdrop", version.ref = "backdrop" }
-miuix-ui = { module = "top.yukonga.miuix.kmp:miuix-ui", version.ref = "miuix" }
 ansi-library = { module = "com.github.Fox2Code.AndroidANSI:library", version.ref = "library" }
 ansi-library-ktx = { module = "com.github.Fox2Code.AndroidANSI:library-ktx", version.ref = "library" }
 compose-markdown = { group = "com.github.jeziellago", name = "compose-markdown", version.ref = "composeMarkdown" }
