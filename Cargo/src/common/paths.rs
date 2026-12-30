@@ -7,7 +7,7 @@
 //!
 //! Konstanta yang tersedia (semua absolut kecuali `SOC`):
 //! `BASE_DIR` `GAMELIST_DIR` `API_DIR` `DAEMON_LOCK` `CODES_CACHE`
-//! `STATE_FILE` `BINDER_RESOLVER_APK` `GAMELIST_FILE`
+//! `STATE_FILE` `GAMELIST_FILE`
 //! `CURRENT_PROFILE` `GAMEINFO` `SAVED_GOVERNOR` `SOC`
 //!
 //! `BASE_DIR` `GAMELIST_DIR` dan `API_DIR` dibuat otomatis saat daemon start.

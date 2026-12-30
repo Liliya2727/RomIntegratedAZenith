@@ -48,8 +48,9 @@ pub(crate) fn init() {
         let mut last = 0u8;
         while let Ok(mode) = rx.recv() {
             if mode == last { continue; }
-            last = mode;
-            run_profile(mode);
+            if run_profile(mode) {
+                last = mode;
+            }
         }
     });
 }
@@ -58,7 +59,7 @@ fn queue_profile(mode: u8) {
     let tx = TX.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned();
     match tx {
         Some(t) => { let _ = t.send(mode); }
-        None => run_profile(mode), // init() not called yet
+        None => { let _ = run_profile(mode); } // init() not called yet
     }
 }
 
@@ -114,14 +115,15 @@ fn write_gameinfo(active: &Option<(String, BTreeSet<i32>)>) {
 // The profiler functions live in `cmd::settings`; call them in this process so
 // the daemon stays one binary and profile state (governor, debug flags) is
 // shared instead of being lost between re-exec'd children.
-fn run_profile(mode: u8) {
+fn run_profile(mode: u8) -> bool {
     if disable_tweak() {
         info!(comp::PROFILER, "disabletweak=1, skipping profile apply mode={}", mode_name(mode));
-        return;
+        return false;
     }
     let t = Instant::now();
     crate::cmd::settings::apply_mode(mode);
     info!(comp::PROFILER, "profile apply finished mode={} in {:.0?}", mode_name(mode), t.elapsed());
+    true
 }
 
 // Boot phase: mode 0 — the governor/IO/Mali init, thermal, networking,
@@ -135,7 +137,7 @@ fn run_profile(mode: u8) {
 // callback thread (because `TX` is not set yet) — either way a profile could be
 // applied before `initialize` had a chance to seed the governor defaults.
 pub(crate) fn run_initialize() {
-    run_profile(0);
+    let _ = run_profile(0);
 }
 
 fn apply(mode: u8, active: &Option<(String, BTreeSet<i32>)>, why: &str) {
@@ -154,15 +156,28 @@ fn apply(mode: u8, active: &Option<(String, BTreeSet<i32>)>, why: &str) {
 
 fn broadcast_profile_change(mode: u8, active: &Option<(String, BTreeSet<i32>)>) {
     let mode_str = mode_name(mode);
-    let pkg_arg = match active {
-        Some((pkg, _)) if !pkg.is_empty() && pkg != "NULL" => format!(" --es pkg {pkg}"),
-        _ => String::new(),
+    let pkg_opt = match active {
+        Some((pkg, _)) if !pkg.is_empty() && pkg != "NULL" => Some(pkg.clone()),
+        _ => None,
     };
-    let cmd = format!(
-        "am broadcast --user 0 -a com.rianixia.settings.SHOW_NOTIFICATION -n com.rianixia.settings.overlay/com.rianixia.settings.overlay.OverlayService --es category azenith --es profile {mode_str}{pkg_arg} &"
-    );
     std::thread::spawn(move || {
-        let _ = crate::common::shell::system(comp::PROFILER, &cmd);
+        let mut cmd = std::process::Command::new("/system/bin/am");
+        cmd.env("PATH", crate::common::shell::PATH)
+            .args([
+                "broadcast",
+                "--user", "0",
+                "-a", "com.rianixia.settings.SHOW_NOTIFICATION",
+                "-n", "com.rianixia.settings.overlay/com.rianixia.settings.overlay.OverlayService",
+                "--es", "category", "azenith",
+                "--es", "profile", mode_str,
+            ]);
+        if let Some(pkg) = pkg_opt {
+            cmd.args(["--es", "pkg", &pkg]);
+        }
+        let _ = cmd
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     });
 }
 

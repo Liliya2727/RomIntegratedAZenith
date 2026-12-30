@@ -67,7 +67,6 @@ const FILE_KEYS: &[(&str, &str, &str)] = &[
     // state store — lives in API_DIR with CURRENT_PROFILE/GAMEINFO, since it
     // carries the same information (active app, applied profile) they do.
     ("STATE_FILE", "state.toml", "API_DIR"),
-    ("BINDER_RESOLVER_APK", "binder_resolver.apk", "BASE_DIR"),
     ("GAMELIST_FILE", "gamelist.txt", "GAMELIST_DIR"),
     ("CURRENT_PROFILE", "current_profile", "API_DIR"),
     ("GAMEINFO", "gameinfo", "API_DIR"),
@@ -100,22 +99,6 @@ fn main() {
     generate_aidl_bindings();
 
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-
-    // src/daemon/codes.rs embeds this file with include_bytes!(). It is not part
-    // of the repo (CI copies it over from the Resolver build before cargo runs),
-    // so check for it here first — otherwise all you get is an error pointing at
-    // a .rs line with no explanation.
-    let apk = manifest.join("binder_resolver.apk");
-    println!("cargo:rerun-if-changed={}", apk.display());
-    if !apk.is_file() {
-        panic!(
-            "Cargo/binder_resolver.apk is missing.\n\
-             Build the Binder Resolver first, then copy the APK over:\n  \
-             cd Resolver && ./gradlew assembleRelease\n  \
-             cp app/build/outputs/apk/release/app-release-unsigned.apk ../Cargo/binder_resolver.apk\n\
-             (CI does this automatically in the \"Stage Binder Resolver APK\" step)"
-        );
-    }
 
     let config = manifest.join("..").join("Config.toml");
     println!("cargo:rerun-if-changed={}", config.display());

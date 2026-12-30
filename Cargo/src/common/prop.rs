@@ -2,19 +2,14 @@
 
 use std::process::Command;
 
+use crate::common::android_ffi;
 use crate::common::log::{comp, Lv, log_write};
 
 // Path semua file di Config.toml (root repo) — jangan tambah path hardcoded di sini.
 
-/// Returns the property value, or `""` when unset/empty.
+/// Returns the property value, or `""` when unset/empty (zero-fork bionic call).
 pub(crate) fn getprop(key: &str) -> String {
-    match Command::new("getprop").arg(key).output() {
-        Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_string(),
-        Err(e) => {
-            log_write(Lv::Error, comp::COMMON_PROP, &format!("getprop failed key={} err={}", key, e));
-            String::new()
-        }
-    }
+    android_ffi::prop_get(key).unwrap_or_default()
 }
 
 /// Set a property. An empty `val` deletes it, which only the Magisk/KSU
@@ -31,8 +26,9 @@ pub(crate) fn resetprop(key: &str, val: &str) {
     }
 }
 
+/// Set a property via bionic `__system_property_set` (zero-fork).
 pub(crate) fn setprop(key: &str, val: &str) {
-    if let Err(e) = Command::new("setprop").arg(key).arg(val).status() {
-        log_write(Lv::Error, comp::COMMON_PROP, &format!("setprop failed key={} value={} err={}", key, val, e));
+    if !android_ffi::prop_set(key, val) {
+        log_write(Lv::Error, comp::COMMON_PROP, &format!("setprop failed key={} value={}", key, val));
     }
 }

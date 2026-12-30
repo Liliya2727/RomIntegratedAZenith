@@ -14,7 +14,7 @@ use crate::common::log::{comp, error, info};
 use crate::common::paths::STATE_FILE;
 use crate::daemon::applist;
 
-pub(crate) const IFACE_VERSION: i32 = 1;
+pub(crate) const IFACE_VERSION: i32 = 3;
 
 const SERVICE_NAME: &str = "vendor.azenith.IAZenithService/default";
 
@@ -47,11 +47,11 @@ impl IAZenithService for AZenithService {
     }
 
     fn addGame(&self, pkg: &str) -> BinderResult<bool> {
-        Ok(!pkg.is_empty() && applist::set_game(pkg, true))
+        Ok(crate::daemon::apps::looks_like_package(pkg) && applist::set_game(pkg, true))
     }
 
     fn removeGame(&self, pkg: &str) -> BinderResult<bool> {
-        Ok(!pkg.is_empty() && applist::set_game(pkg, false))
+        Ok(crate::daemon::apps::looks_like_package(pkg) && applist::set_game(pkg, false))
     }
 
     fn getGames(&self) -> BinderResult<String> {

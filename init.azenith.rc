@@ -8,7 +8,6 @@ service AZenith /vendor/bin/hw/vendor.azenith-service
     group root system shell readproc sdcard_r sdcard_rw media_rw
     capabilities SYS_NICE DAC_OVERRIDE KILL SYS_ADMIN NET_ADMIN SYS_PTRACE
     disabled
-    socket zygote stream 660 root system
 
 
 on property:sys.boot_completed=1 && property:persist.sys.azenithIntg.state=1

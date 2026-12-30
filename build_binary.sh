@@ -7,13 +7,11 @@
 #   ./build_binary.sh                 # release build
 #   ./build_binary.sh --debug         # debug build
 #   ./build_binary.sh --clean         # cargo clean first
-#   ./build_binary.sh --rebuild-apk   # rebuild Resolver/ APK first
 #   ./build_binary.sh --output DIR    # stage into DIR (default: ./output)
 #   ./build_binary.sh --help
 #
-# The Binder Resolver APK is embedded into the binary with include_bytes!(),
-# so it must exist at Cargo/binder_resolver.apk before Cargo is compiled.
-# If it is missing or a Resolver source is newer, this script builds it first.
+# Transaction codes are resolved natively from VDEX/DEX at runtime — no
+# Binder Resolver APK or Gradle step is required.
 #
 # Toolchains:
 #   * Android NDK + cargo-ndk (CI / Linux hosts), or
@@ -27,7 +25,6 @@ TARGET="aarch64-linux-android"
 PROFILE="release"
 OUT_DIR="$ROOT/output"
 CLEAN=0
-REBUILD_APK=0
 USE_NDK=0
 
 say() {
@@ -58,9 +55,6 @@ while [ $# -gt 0 ]; do
 	--clean)
 		CLEAN=1
 		;;
-	--rebuild-apk)
-		REBUILD_APK=1
-		;;
 	--output)
 		[ $# -ge 2 ] || die "--output needs a directory"
 		OUT_DIR="$2"
@@ -80,58 +74,7 @@ done
 [ -f "$CARGO_DIR/Cargo.toml" ] || die "Cargo project not found at $CARGO_DIR"
 
 # ---------------------------------------------------------------------------
-# 1. Binder Resolver APK (embedded into the binary by build.rs)
-# ---------------------------------------------------------------------------
-APK="$CARGO_DIR/binder_resolver.apk"
-
-# Rebuild when the APK is missing, --rebuild-apk was given, or any Resolver
-# source is newer than the staged APK. Without the latter, a stale embedded APK
-# would keep answering only the old questions after a source change.
-apk_needs_rebuild() {
-	[ "$REBUILD_APK" -eq 1 ] && return 0
-	[ ! -f "$APK" ] && return 0
-	for path in \
-		"$ROOT/Resolver/app/src" \
-		"$ROOT/Resolver/app/build.gradle.kts" \
-		"$ROOT/Resolver/app/proguard-rules.pro" \
-		"$ROOT/Resolver/build.gradle.kts" \
-		"$ROOT/Resolver/settings.gradle.kts" \
-		"$ROOT/Resolver/gradle/libs.versions.toml"; do
-		[ -e "$path" ] || continue
-		if [ -n "$(find "$path" -newer "$APK" -print -quit 2>/dev/null)" ]; then
-			return 0
-		fi
-	done
-	return 1
-}
-
-if apk_needs_rebuild; then
-	[ -x "$ROOT/Resolver/gradlew" ] ||
-		die "cannot build $APK: Resolver/gradlew is not executable"
-
-	say "Building Binder Resolver APK"
-	(
-		cd "$ROOT/Resolver"
-		if [ "$(uname -m)" = "aarch64" ] && command -v aapt2 >/dev/null 2>&1; then
-			# Termux: the aapt2 jar bundled with AGP contains x86_64 binaries.
-			./gradlew --no-daemon \
-				"-Pandroid.aapt2FromMavenOverride=$(command -v aapt2)" \
-				assembleRelease
-		else
-			./gradlew --no-daemon assembleRelease
-		fi
-	)
-
-	BUILT_APK=$(find "$ROOT/Resolver/app/build/outputs/apk/release" -maxdepth 1 -type f -name '*.apk' -print -quit 2>/dev/null || true)
-	[ -n "$BUILT_APK" ] || die "Binder Resolver APK was not produced under Resolver/app/build/outputs/apk/release"
-
-	install -Dm644 "$BUILT_APK" "$APK"
-fi
-
-say "Using Binder Resolver APK: $APK ($(wc -c <"$APK") bytes)"
-
-# ---------------------------------------------------------------------------
-# 2. Pick the toolchain
+# 1. Pick the toolchain
 # ---------------------------------------------------------------------------
 HOST=$(rustc -vV | sed -n 's/^host: //p')
 [ -n "$HOST" ] || die "could not determine rustc host triple"

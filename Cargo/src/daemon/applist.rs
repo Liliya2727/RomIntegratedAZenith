@@ -3,7 +3,10 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 use std::thread;
+
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 use crate::common::log::{comp, debug, error, info, warn};
 use crate::daemon::state::{adopt, st};
@@ -34,9 +37,11 @@ fn parse_list(text: &str) -> BTreeSet<String> {
 /// Add or remove one package, persist it, and reload. The write is an in-place
 /// `fs::write`, which is what the inotify watch needs (IN_CLOSE_WRITE).
 pub(crate) fn set_game(pkg: &str, enabled: bool) -> bool {
+    let _write_guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = st().list.clone();
     if enabled { list.insert(pkg.to_string()); } else { list.remove(pkg); }
     if !write_list(&list) { return false; }
+    drop(_write_guard);
     reload_list();
     true
 }

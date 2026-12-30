@@ -57,13 +57,6 @@ DAEMON_LOCK = ".lock"
 CODES_CACHE = "codes"
 
 # ---------------------------------------------------------------------
-#  Daemon files (relative to BASE_DIR)
-# ---------------------------------------------------------------------
-# Binder resolver APK, extracted from the binary and run through
-# app_process to resolve transaction codes.
-BINDER_RESOLVER_APK = "binder_resolver.apk"
-
-# ---------------------------------------------------------------------
 #  Files inside GAMELIST_DIR / API_DIR (relative to their parent)
 # ---------------------------------------------------------------------
 # One package name per line. Changing GAMELIST_DIR above moves this file too.

@@ -81,9 +81,19 @@ fn apply_jit() {
         Err(_) => Vec::new(),
     };
 
-    let mut handles = Vec::new();
-    for pkg in packages {
-        handles.push(thread::spawn(move || {
+    // Bound concurrency so compiling dozens/hundreds of apps doesn't cause a
+    // thread/dex2oat storm on boot.
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(packages.into_iter()));
+    let workers = 4usize;
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let queue = std::sync::Arc::clone(&queue);
+        handles.push(thread::spawn(move || loop {
+            let pkg = {
+                let mut g = queue.lock().unwrap_or_else(|e| e.into_inner());
+                g.next()
+            };
+            let Some(pkg) = pkg else { break };
             let ok = Command::new("cmd")
                 .args(["package", "compile", "-m", "speed-profile", &pkg])
                 .stdout(std::process::Stdio::null())
@@ -490,7 +500,6 @@ fn apply_surfaceflinger() {
 
     resetprop("debug.sf.enable_advanced_sf_phase_offset", "1");
     resetprop("debug.sf.predict_hwc_composition_strategy", "1");
-    resetprop("debug.sf.use_phase_offsets_as_durations", "1");
     resetprop("debug.sf.disable_hwc_vds", "1");
     resetprop("debug.sf.show_refresh_rate_overlay_spinner", "0");
     resetprop("debug.sf.show_refresh_rate_overlay_render_rate", "0");

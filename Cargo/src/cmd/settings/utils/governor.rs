@@ -92,10 +92,15 @@ fn apply_profile_governor(custom_key: &str, mode_gov: &str) {
         return;
     }
 
-    let baseline = current();
-    cpugov::save(&baseline);
-    if !baseline.is_empty() {
-        log_info(comp::SETTINGS_CPU, &format!("saved default governor gov={baseline}"));
+    // Only snapshot the kernel baseline once per boot (or when no saved governor
+    // exists yet) so switching performance -> eco -> balanced does not overwrite
+    // the original baseline with "performance" or "powersave".
+    if cpugov::saved().is_empty() {
+        let baseline = current();
+        if !baseline.is_empty() && baseline != mode_gov {
+            cpugov::save(&baseline);
+            log_info(comp::SETTINGS_CPU, &format!("saved default governor gov={baseline}"));
+        }
     }
     apply(mode_gov, "applying mode governor");
 }

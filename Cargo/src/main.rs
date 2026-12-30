@@ -83,7 +83,7 @@ fn main() {
     info!(comp::DAEMON, "daemon starting (pid {}, log level {})", std::process::id(), level_name());
 
     let Some(c) = load_codes() else {
-        error!(comp::DAEMON, "failed to resolve transaction codes (check binder_resolver.apk)");
+        error!(comp::DAEMON, "failed to resolve transaction codes from VDEX/DEX");
         std::process::exit(1);
     };
     set_codes(c);

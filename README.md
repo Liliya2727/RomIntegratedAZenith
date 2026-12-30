@@ -32,9 +32,8 @@ Edit [`Config.toml`](Config.toml) **before building** — see the [Build Configu
 ```
 
 `build_binary.sh` automatically:
-- builds the Binder Resolver APK (embedded into the binary via `include_bytes!`),
 - picks up your `Config.toml`,
-- compiles `azenith-service` for `aarch64-linux-android`,
+- compiles `azenith-service` for `aarch64-linux-android` (with native VDEX/DEX transaction code resolution — no Resolver APK needed),
 - stages the result at `output/vendor.azenith-service`.
 
 That's it — `output/vendor.azenith-service` is the binary to drop into your vendor image.

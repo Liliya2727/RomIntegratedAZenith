@@ -6,7 +6,8 @@
 //! | Module | Was |
 //! |---|---|
 //! | `ndk` | `BinderNDK.cpp` — `libbinder_ndk` via `dlsym` |
-//! | `codes` | transaction-code resolver (embeds `binder_resolver.apk`) |
+//! | `dex` | native VDEX/DEX/CDEX/v041 transaction-code parser |
+//! | `codes` | transaction-code cache & resolver |
 //! | `observer` | `BinderMonitor.cpp` / `ProcessUtility.cpp` — `IProcessObserver` |
 //! | `applist` | `GameRegistry` / `InotifyWatcher` — `gamelist.txt` |
 //! | `apps` | installed-package scan for the first-boot `gamelist.txt` |
@@ -22,6 +23,7 @@ pub(crate) mod applist;
 pub(crate) mod api;
 pub(crate) mod apps;
 pub(crate) mod codes;
+pub(crate) mod dex;
 pub(crate) mod ndk;
 pub(crate) mod observer;
 pub(crate) mod procs;
