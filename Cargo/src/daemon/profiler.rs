@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::ffi::c_char;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
 use std::thread;
@@ -26,6 +27,7 @@ pub(crate) const MODE_ECO: u8 = 3;
 const SCREEN_OFF_GRACE: Duration = Duration::from_secs(10);
 
 static CUR: Mutex<u8> = Mutex::new(0); // 0 = nothing applied yet
+static AUTO_MODE: AtomicBool = AtomicBool::new(true); // false = manual profile lock
 static GRACE: Mutex<Option<Instant>> = Mutex::new(None); // screen-off grace period
 static TX: Mutex<Option<mpsc::Sender<u8>>> = Mutex::new(None); // profile worker
 
@@ -73,9 +75,41 @@ pub(crate) fn mode_name(m: u8) -> &'static str {
     }
 }
 
+// Current profile mode number (0=none, 1=performance, 2=balanced, 3=eco).
+pub(crate) fn cur_mode() -> u8 {
+    *CUR.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 // Name of the profile currently applied (for state.toml).
 pub(crate) fn cur_name() -> &'static str {
-    mode_name(*CUR.lock().unwrap_or_else(|e| e.into_inner()))
+    mode_name(cur_mode())
+}
+
+pub(crate) fn is_auto_mode() -> bool {
+    AUTO_MODE.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_auto_mode(auto: bool) {
+    let prev = AUTO_MODE.swap(auto, Ordering::AcqRel);
+    info!(comp::PROFILER, "auto_mode: {} -> {}", prev, auto);
+    if auto {
+        let mut g = crate::daemon::state::st();
+        crate::daemon::state::apply(&mut *g, "auto mode enabled");
+    }
+}
+
+/// Lock the profiler to a specific manual mode (`1`=performance, `2`=balanced,
+/// `3`=eco), disabling auto-switching until `set_auto_mode(true)` is called.
+pub(crate) fn set_manual_profile(mode: u8) -> bool {
+    if !matches!(mode, MODE_PERF | MODE_BALANCED | MODE_ECO) {
+        return false;
+    }
+    AUTO_MODE.store(false, Ordering::Release);
+    *GRACE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let active = crate::daemon::state::st().active.clone();
+    apply(mode, &active, "manual profile");
+    crate::daemon::state::refresh_state("manual profile");
+    true
 }
 
 fn time_str() -> String {
@@ -183,6 +217,10 @@ fn broadcast_profile_change(mode: u8, active: &Option<(String, BTreeSet<i32>)>) 
 
 // Decide the profile from the current state. Called after every foreground/died/status change.
 pub(crate) fn checkup(active: &Option<(String, BTreeSet<i32>)>, why: &str) {
+    if !is_auto_mode() {
+        debug!(comp::PROFILER, "auto_mode=false, keeping manual profile [{}] ({why})", cur_name());
+        return;
+    }
     let cur = *CUR.lock().unwrap_or_else(|e| e.into_inner());
     let screen_off = screen() == "off";
     let saver_on = saver() == "on";

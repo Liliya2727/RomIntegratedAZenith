@@ -48,6 +48,11 @@ pub(crate) fn apply_mode(mode: u8) {
     run_action(&[mode.to_string()]);
 }
 
+/// In-process background-app cleaner used by `daemon::api`.
+pub(crate) fn clear_background_apps() {
+    utils::clear_background_apps();
+}
+
 fn run_action(args: &[String]) {
     let Some(action) = args.first() else { return };
 

@@ -39,6 +39,15 @@ pub(crate) fn setrender(renderer: &str) {
     utils::setrender(renderer);
 }
 
+/// In-process DND toggle used by `daemon::api`.
+pub(crate) fn set_dnd(enabled: bool) {
+    if enabled {
+        utils::enable_dnd();
+    } else {
+        utils::disable_dnd();
+    }
+}
+
 /// Run one utility function. `args` are the arguments *after* the subcommand
 /// name (`sys.azenith-service utilityconf <function> ...`).
 pub(crate) fn run(args: &[String]) {

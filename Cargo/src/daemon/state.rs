@@ -115,6 +115,12 @@ fn active_pkg(a: &Option<(String, BTreeSet<i32>)>) -> String {
     a.as_ref().map(|(p, _)| p.clone()).unwrap_or_else(|| "NULL".to_string())
 }
 
+pub(crate) fn refresh_state(why: &str) {
+    let active = st().active.clone();
+    let pkg = active_pkg(&active);
+    write_state(&pkg, why);
+}
+
 // Update one status field; if it changed, rewrite state.toml and re-check the profile.
 pub(crate) fn sys_update(why: &str, f: impl FnOnce(&mut SysStat)) {
     let changed = {

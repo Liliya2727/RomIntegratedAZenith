@@ -360,6 +360,24 @@ pub(crate) fn select_rr_mode_id(modes: &[(i32, i32)], target_fps: i32) -> Option
     fallback.map(|(id, _)| id)
 }
 
+/// Return supported refresh-rate modes for the active display resolution as a
+/// compact JSON array (`[{"id":0,"hz":120},...]`), or `"[]"` if unavailable.
+pub(crate) fn refresh_rate_modes_json() -> String {
+    let Some(sf_out) = rbinder::dump_service("SurfaceFlinger", &[]) else {
+        return "[]".to_string();
+    };
+    let modes = parse_sf_rr_modes(&sf_out);
+    let mut json = String::from("[");
+    for (i, &(id, hz)) in modes.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!("{{\"id\":{id},\"hz\":{hz}}}"));
+    }
+    json.push(']');
+    json
+}
+
 /// Switch the active display refresh rate directly via SurfaceFlinger binder
 /// transaction `1035` (`setActiveConfig`), filtered by the active resolution.
 pub(crate) fn set_refresh_rate(target_fps: i32) -> bool {

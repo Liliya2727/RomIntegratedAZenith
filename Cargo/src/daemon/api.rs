@@ -12,11 +12,15 @@ use vendor::azenith::IAZenithService::{BnAZenithService, IAZenithService};
 
 use crate::common::log::{comp, error, info};
 use crate::common::paths::STATE_FILE;
-use crate::daemon::applist;
+use crate::daemon::{applist, profiler, status};
 
-pub(crate) const IFACE_VERSION: i32 = 3;
+pub(crate) const IFACE_VERSION: i32 = 4;
 
 const SERVICE_NAME: &str = "vendor.azenith.IAZenithService/default";
+
+fn valid_config_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
 
 struct AZenithService;
 
@@ -38,7 +42,7 @@ impl IAZenithService for AZenithService {
     }
 
     fn setConfig(&self, key: &str, value: &str) -> BinderResult<bool> {
-        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        if !valid_config_key(key) {
             error!(comp::DAEMON, "aidl: rejected config key '{key}'");
             return Ok(false);
         }
@@ -60,6 +64,64 @@ impl IAZenithService for AZenithService {
 
     fn getState(&self) -> BinderResult<String> {
         Ok(std::fs::read_to_string(STATE_FILE).unwrap_or_default())
+    }
+
+    fn getConfig(&self, key: &str) -> BinderResult<String> {
+        if !valid_config_key(key) {
+            return Ok(String::new());
+        }
+        Ok(crate::common::prop::getprop(&format!("persist.sys.azenithConfIntg.{key}")))
+    }
+
+    fn setProfile(&self, mode: i32) -> BinderResult<bool> {
+        let Ok(mode_u8) = u8::try_from(mode) else {
+            return Ok(false);
+        };
+        Ok(profiler::set_manual_profile(mode_u8))
+    }
+
+    fn getProfile(&self) -> BinderResult<i32> {
+        Ok(i32::from(profiler::cur_mode()))
+    }
+
+    fn setAutoMode(&self, auto: bool) -> BinderResult<bool> {
+        profiler::set_auto_mode(auto);
+        Ok(true)
+    }
+
+    fn isAutoMode(&self) -> BinderResult<bool> {
+        Ok(profiler::is_auto_mode())
+    }
+
+    fn setRefreshRate(&self, fps: i32) -> BinderResult<bool> {
+        Ok(status::set_refresh_rate(fps))
+    }
+
+    fn getRefreshRateModes(&self) -> BinderResult<String> {
+        Ok(status::refresh_rate_modes_json())
+    }
+
+    fn setRenderer(&self, renderer: &str) -> BinderResult<bool> {
+        let renderer = renderer.to_string();
+        crate::common::prop::setprop("persist.sys.azenithConfIntg.renderer", &renderer);
+        std::thread::spawn(move || {
+            crate::cmd::utility::setrender(&renderer);
+        });
+        Ok(true)
+    }
+
+    fn setDnd(&self, enabled: bool) -> BinderResult<bool> {
+        std::thread::spawn(move || {
+            crate::cmd::utility::set_dnd(enabled);
+        });
+        Ok(true)
+    }
+
+    fn clearBackgroundApps(&self) -> BinderResult<bool> {
+        std::thread::spawn(|| {
+            crate::cmd::settings::clear_background_apps();
+        });
+        Ok(true)
     }
 }
 
