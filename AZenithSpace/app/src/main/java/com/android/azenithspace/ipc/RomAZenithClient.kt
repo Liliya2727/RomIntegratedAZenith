@@ -250,6 +250,25 @@ object RomAZenithClient {
     fun getScreenRecordState(): String =
         withService("idle") { if (it.apiVersion >= 5) it.screenRecordState.orEmpty().ifBlank { "idle" } else "idle" }
 
+    fun setAppConfig(pkg: String, key: String, value: String): Boolean =
+        withService(false) { if (it.apiVersion >= 6) it.setAppConfig(pkg, key, value) else false }
+
+    fun getAppConfig(pkg: String): Map<String, String> =
+        withService(emptyMap()) { svc ->
+            if (svc.apiVersion < 6) return@withService emptyMap()
+            val raw = svc.getAppConfig(pkg).orEmpty()
+            val out = LinkedHashMap<String, String>()
+            for (line in raw.lineSequence()) {
+                val eq = line.indexOf('=')
+                if (eq > 0) {
+                    val k = line.substring(0, eq).trim()
+                    val v = line.substring(eq + 1).trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) out[k] = v
+                }
+            }
+            out
+        }
+
     fun observeProfileValue(): Flow<String> = flow {
         while (true) {
             emit(getProfile().toString())

@@ -44,7 +44,15 @@ class AppSettingsViewModel : ViewModel() {
                 val daemonGames = RomAZenithClient.getGameList().toSet()
                 val merged = LinkedHashMap<String, AppConfig>()
                 for (pkg in daemonGames) {
-                    merged[pkg] = localMap[pkg] ?: AppConfig()
+                    val base = localMap[pkg] ?: AppConfig()
+                    val kv = RomAZenithClient.getAppConfig(pkg)
+                    merged[pkg] = if (kv.isEmpty()) base else base.copy(
+                        perf_lite_mode = kv["perf_lite_mode"] ?: base.perf_lite_mode,
+                        dnd_on_gaming = kv["dnd_on_gaming"] ?: base.dnd_on_gaming,
+                        refresh_rate = kv["refresh_rate"] ?: base.refresh_rate,
+                        renderer = kv["renderer"] ?: base.renderer,
+                        bypass_charging = kv["bypass_charging"] ?: base.bypass_charging,
+                    )
                 }
                 if (daemonGames.isEmpty() && localMap.isNotEmpty()) {
                     merged.putAll(localMap)
@@ -111,6 +119,9 @@ class AppSettingsViewModel : ViewModel() {
         }
         val newMap = fullConfig.toMutableMap()
         newMap[packageName] = updated
+        viewModelScope.launch(Dispatchers.IO) {
+            RomAZenithClient.setAppConfig(packageName, key, value)
+        }
         saveLocalAndRefresh(newMap)
     }
 
@@ -118,6 +129,9 @@ class AppSettingsViewModel : ViewModel() {
         val newMap = fullConfig.toMutableMap()
         if (newMap.containsKey(packageName)) {
             newMap[packageName] = AppConfig()
+            viewModelScope.launch(Dispatchers.IO) {
+                RomAZenithClient.setAppConfig(packageName, "reset", "default")
+            }
             saveLocalAndRefresh(newMap)
         }
     }

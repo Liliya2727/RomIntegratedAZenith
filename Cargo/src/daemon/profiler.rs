@@ -182,6 +182,13 @@ fn apply(mode: u8, active: &Option<(String, BTreeSet<i32>)>, why: &str) {
         f
     };
     info!(comp::PROFILER, "profile: [{}] -> [{}] ({why})", mode_name(from), mode_name(mode));
+    if mode == MODE_PERF {
+        if let Some((pkg, _)) = active {
+            crate::daemon::perapp::apply_for_game(pkg);
+        }
+    } else {
+        crate::daemon::perapp::restore_active();
+    }
     write_gameinfo(active);
     write_atomic(PROFILE_FILE, &format!("{mode}\n"));
     queue_profile(mode);

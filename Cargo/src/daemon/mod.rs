@@ -27,6 +27,7 @@ pub(crate) mod codes;
 pub(crate) mod dex;
 pub(crate) mod focused;
 pub(crate) mod observer;
+pub(crate) mod perapp;
 pub(crate) mod procs;
 pub(crate) mod profiler;
 pub(crate) mod rbinder;

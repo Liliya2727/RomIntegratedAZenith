@@ -1,7 +1,7 @@
 package vendor.azenith;
 
 interface IAZenithService {
-    const int VERSION = 5;
+    const int VERSION = 6;
 
     int getApiVersion();
     boolean setDisabled(boolean disabled);
@@ -32,4 +32,8 @@ interface IAZenithService {
     boolean startScreenRecord(in String opts);
     boolean stopScreenRecord();
     String getScreenRecordState();
+
+    // v6 — Per-app game overrides
+    boolean setAppConfig(in String pkg, in String key, in String value);
+    String getAppConfig(in String pkg);
 }

@@ -12,9 +12,9 @@ use vendor::azenith::IAZenithService::{BnAZenithService, IAZenithService};
 
 use crate::common::log::{comp, error, info};
 use crate::common::paths::STATE_FILE;
-use crate::daemon::{applist, profiler, status, tools};
+use crate::daemon::{applist, perapp, profiler, status, tools};
 
-pub(crate) const IFACE_VERSION: i32 = 5;
+pub(crate) const IFACE_VERSION: i32 = 6;
 
 const SERVICE_NAME: &str = "vendor.azenith.IAZenithService/default";
 
@@ -176,6 +176,14 @@ impl IAZenithService for AZenithService {
 
     fn getScreenRecordState(&self) -> BinderResult<String> {
         Ok(tools::screen_record_state())
+    }
+
+    fn setAppConfig(&self, pkg: &str, key: &str, value: &str) -> BinderResult<bool> {
+        Ok(perapp::set_key(pkg, key, value))
+    }
+
+    fn getAppConfig(&self, pkg: &str) -> BinderResult<String> {
+        Ok(perapp::get_kv(pkg))
     }
 }
 
