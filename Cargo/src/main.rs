@@ -11,7 +11,7 @@ use std::fs;
 
 use crate::cmd::preload::{self, PRELOAD};
 use crate::common::log::{comp, error, info, level_name, log_init, warn};
-use crate::common::paths::{API_DIR, BASE_DIR, DAEMON_LOCK, FRAMERATEDATA_DIR, GAMELIST_DIR};
+use crate::common::paths::{API_DIR, BASE_DIR, DAEMON_LOCK, GAMELIST_DIR};
 use crate::daemon::applist::{init_gamelist, reload_list, watch_list};
 use crate::daemon::codes::{load_codes, set_codes};
 use crate::daemon::observer::{link_am_death, register as register_observer, start as start_observer};
@@ -60,7 +60,6 @@ fn main() {
     let _ = fs::create_dir_all(BASE_DIR);
     let _ = fs::create_dir_all(API_DIR);
     let _ = fs::create_dir_all(GAMELIST_DIR);
-    let _ = fs::create_dir_all(FRAMERATEDATA_DIR);
 
     // single instance: two daemons would fight over the profile
     use fs2::FileExt;

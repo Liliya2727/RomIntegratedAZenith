@@ -46,13 +46,6 @@ GAMELIST_DIR = "gamelist"
 # API folder for other instances
 API_DIR = "API"
 
-# Recorded FPS session CSV/JSON output folder (relative to BASE_DIR unless absolute)
-FRAMERATEDATA_DIR = "frameratedata"
-
-# Screenshot and screen-recording output folders (absolute paths on shared storage)
-SCREENSHOT_DIR = "/sdcard/Pictures/Screenshots"
-SCREENREC_DIR = "/sdcard/Movies"
-
 # ---------------------------------------------------------------------
 #  Daemon control files (relative to BASE_DIR)
 # ---------------------------------------------------------------------

@@ -56,9 +56,6 @@ const DIR_KEYS: &[(&str, &str, Option<&str>)] = &[
     ("BASE_DIR", "/data/vendor/AZenithInt", None),
     ("GAMELIST_DIR", "gamelist", Some("BASE_DIR")),
     ("API_DIR", "API", Some("BASE_DIR")),
-    ("FRAMERATEDATA_DIR", "frameratedata", Some("BASE_DIR")),
-    ("SCREENSHOT_DIR", "/sdcard/Pictures/Screenshots", Some("BASE_DIR")),
-    ("SCREENREC_DIR", "/sdcard/Movies", Some("BASE_DIR")),
 ];
 
 /// File keys: (constant name = key name, default, parent).

@@ -155,7 +155,7 @@ pub(crate) fn dump_service(name: &str, args: &[&str]) -> Option<String> {
     let binder = service_try(name, 10)?;
     let proxy = binder.as_proxy()?;
 
-    let tmp_path = format!("/data/local/tmp/.azenith_dump_{}.txt", std::process::id());
+    let tmp_path = format!("{}/.azenith_dump_{}.txt", crate::common::paths::API_DIR, std::process::id());
     let file = match std::fs::File::create(&tmp_path) {
         Ok(f) => f,
         Err(e) => {
