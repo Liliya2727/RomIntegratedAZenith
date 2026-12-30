@@ -147,6 +147,7 @@ pub(crate) fn apply(s: &mut St, why: &str) {
     } else {
         debug!(comp::STATE, "active app unchanged ({pkg}) [{why}]");
     }
+    procs::protect_sidepanel_oom(s.active.is_some());
     profiler::checkup(&s.active, why);
     write_state(&pkg, why);
 }
@@ -184,7 +185,16 @@ pub(crate) fn remove_proc(pid: i32, why: &str) {
         && removed_pkg.as_deref() == Some(pkg.as_str())
     {
         pids.remove(&pid);
-        !s.procs.values().any(|(process_pkg, _)| process_pkg == pkg)
+        // Keep the game session alive if any live main process (or non-cached
+        // sibling still present in /proc) remains; avoids flickering to balanced
+        // when a short-lived helper/webview/crashpad sibling exits, while still
+        // releasing promptly when the real game process dies.
+        let has_live_sibling = s.procs.iter().any(|(&p, (process_pkg, _))| {
+            process_pkg == pkg
+                && std::path::Path::new(&format!("/proc/{p}")).exists()
+                && (procs::is_main_process(p, pkg) || procs::adj_of(p) < 900)
+        });
+        !has_live_sibling
     } else {
         false
     };
@@ -315,20 +325,26 @@ pub(crate) fn watch_processes() {
             }
         }
 
-        // Safety net for a missed onProcessDied. AMS owns this transition, but
-        // a dropped oneway would pin the game's profile forever, and a
-        // background game still has live processes, so "no process left" is
-        // exactly the condition onProcessDied reports.
+        // Safety net for a missed onProcessDied AND cached background wrappers:
+        // keep the game active only while at least one live main process or
+        // non-cached process (adj < 900) of the package is running.
         let stale = match &s.active {
-            Some((pkg, _)) if !apps.iter().any(|a| &a.pkg == pkg) => Some(pkg.clone()),
+            Some((pkg, _))
+                if !apps.iter().any(|a| &a.pkg == pkg && (a.is_main || a.adj < 900)) =>
+            {
+                Some(pkg.clone())
+            }
             _ => None,
         };
         if let Some(pkg) = stale {
             s.procs.retain(|_, (p, _)| p != &pkg);
             s.active = None;
-            info!(comp::STATE, "active game destroyed: {pkg} (no process left, process poller)");
+            info!(comp::STATE, "active game destroyed: {pkg} (no live main process left, process poller)");
             apply(s, "process poller");
             continue;
+        }
+        if s.active.is_some() {
+            procs::protect_sidepanel_oom(true);
         }
     });
 }
