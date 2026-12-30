@@ -65,5 +65,5 @@ fn run_action(args: &[String]) {
         None => { prefsettings(); }
     };
 
-    let _ = Command::new("sync").status();
+    unsafe { libc::sync() };
 }

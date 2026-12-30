@@ -40,15 +40,14 @@ pub(crate) fn getprop(key: &str) -> String {
     prop::getprop(key)
 }
 
+pub(crate) fn setprop(key: &str, val: &str) {
+    prop::setprop(key, val);
+}
+
 pub(crate) fn resetprop(key: &str, val: &str) {
     // `resetprop -n` — the tweaks want the property changed without the
     // "persist" dance, so the `-n` form is spelled out here.
     let _ = Command::new("resetprop").arg("-n").arg(key).arg(val).status();
-}
-
-pub(crate) fn chmod_glob(pattern: &str, mode: u32) {
-    // prefs-only: the thermal nodes are locked down for the whole run.
-    fs::chmod_glob(pattern, mode);
 }
 
 pub(crate) fn write_val(value: &str, path_str: &str, lock: bool) -> bool {

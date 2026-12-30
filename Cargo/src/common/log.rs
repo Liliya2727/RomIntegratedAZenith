@@ -76,6 +76,7 @@ pub(crate) mod comp {
     pub(crate) const PREFS_FPSGO: &str = "cmd.prefs.fpsgo";
     pub(crate) const PREFS_GPU: &str = "cmd.prefs.gpu";
     pub(crate) const PREFS_SF: &str = "cmd.prefs.sf";
+    #[allow(dead_code)]
     pub(crate) const PREFS_THERMAL: &str = "cmd.prefs.thermal";
     pub(crate) const PREFS_TRACE: &str = "cmd.prefs.trace";
     pub(crate) const PREFS_LOGD: &str = "cmd.prefs.logd";

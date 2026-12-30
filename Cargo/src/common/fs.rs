@@ -39,6 +39,7 @@ pub(crate) fn chmod(path: &str, mode: u32) {
 }
 
 /// `chmod` over every path a glob matches (silently, like the tweaks expect).
+#[allow(dead_code)]
 pub(crate) fn chmod_glob(pattern: &str, mode: u32) {
     let Ok(paths) = glob::glob(pattern) else { return };
     for path in paths.flatten() {

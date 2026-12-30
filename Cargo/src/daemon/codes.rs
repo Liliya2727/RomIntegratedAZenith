@@ -17,13 +17,14 @@ pub(crate) struct Codes {
     pub(crate) disp_reg: u32,
     pub(crate) bat_prop: u32,
     pub(crate) proc_started: u32,
+    pub(crate) focused_task: u32,
 }
 
 static CODES: OnceLock<Codes> = OnceLock::new();
 pub(crate) fn codes() -> &'static Codes { CODES.get().unwrap() }
 pub(crate) fn set_codes(c: Codes) { let _ = CODES.set(c); }
 
-const Q: [&str; 11] = [
+const Q: [&str; 12] = [
     "android.app.IActivityManager.Stub::TRANSACTION_registerProcessObserver",
     "android.app.IProcessObserver.Stub::TRANSACTION_onForegroundActivitiesChanged",
     "android.app.IProcessObserver.Stub::TRANSACTION_onForegroundServicesChanged",
@@ -35,7 +36,13 @@ const Q: [&str; 11] = [
     "android.hardware.display.IDisplayManager.Stub::TRANSACTION_registerCallback",
     "android.os.IBatteryPropertiesRegistrar.Stub::TRANSACTION_getProperty",
     "android.app.IProcessObserver.Stub::TRANSACTION_onProcessStarted",
+    "android.app.IActivityTaskManager.Stub::TRANSACTION_getFocusedRootTaskInfo",
 ];
+
+// Android 10-11 have getFocusedStackInfo; Android 12 renamed it to
+// getFocusedRootTaskInfo.
+const FOCUSED_STACK_Q: &str =
+    "android.app.IActivityTaskManager.Stub::TRANSACTION_getFocusedStackInfo";
 
 fn prop(k: &str) -> String {
     prop_get(k).unwrap_or_default()
@@ -63,6 +70,10 @@ fn parse_codes(text: &str) -> Option<Codes> {
         disp_reg: get(Q[8]),
         bat_prop: get(Q[9]),
         proc_started: if proc_started != 0 { proc_started } else { 1 },
+        focused_task: {
+            let root = get(Q[11]);
+            if root != 0 { root } else { get(FOCUSED_STACK_Q) }
+        },
     };
     // bat_prop is optional (the battery field becomes "unknown" if it is missing)
     let req = [
@@ -86,8 +97,8 @@ fn log_codes(c: &Codes) {
     );
     info!(
         comp::CODES,
-        "transaction codes: isInteractive={} isPowerSaveMode={} getZenMode={} registerDisplayCallback={} getProperty={}",
-        c.is_interactive, c.is_saver, c.get_zen, c.disp_reg, c.bat_prop
+        "transaction codes: isInteractive={} isPowerSaveMode={} getZenMode={} registerDisplayCallback={} getProperty={} focusedTask={}",
+        c.is_interactive, c.is_saver, c.get_zen, c.disp_reg, c.bat_prop, c.focused_task
     );
 }
 
@@ -125,9 +136,14 @@ pub(crate) fn load_codes() -> Option<Codes> {
         return Some(c);
     }
 
+    let mut queries: Vec<&'static str> = Q.to_vec();
+    if sdk.parse::<u32>().map(|v| v < 31).unwrap_or(false) {
+        queries.push(FOCUSED_STACK_Q);
+    }
+
     info!(comp::CODES, "cache missing/invalid, resolving transaction codes natively from VDEX/DEX");
     let t0 = std::time::Instant::now();
-    let out = crate::daemon::dex::resolve_queries(&Q);
+    let out = crate::daemon::dex::resolve_queries(&queries);
     debug!(
         comp::CODES,
         "native VDEX/DEX resolver finished in {} ms, output:\n{}",

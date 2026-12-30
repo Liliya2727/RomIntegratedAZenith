@@ -24,6 +24,7 @@ pub(crate) mod api;
 pub(crate) mod apps;
 pub(crate) mod codes;
 pub(crate) mod dex;
+pub(crate) mod focused;
 pub(crate) mod ndk;
 pub(crate) mod observer;
 pub(crate) mod procs;

@@ -386,30 +386,24 @@ fn get_stable_refresh_rate() -> u64 {
 }
 
 fn get_cpu_load() -> f64 {
-    let output = Command::new("top")
-        .args(["-n", "1", "-b"])
-        .output();
-
-    let stdout = match output {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Err(_) => return 0.0,
-    };
-
-    for line in stdout.lines() {
-        if line.contains("Cpu(s)") {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let load = fields
-                .get(1)
-                .and_then(|f| f.parse::<f64>().ok())
-                .unwrap_or(0.0)
-                + fields
-                    .get(3)
-                    .and_then(|f| f.parse::<f64>().ok())
-                    .unwrap_or(0.0);
-            return load;
-        }
+    // Since-boot busy percentage from the aggregate `cpu` line of /proc/stat
+    // — same quantity `top -n 1` reports on its first iteration, zero fork.
+    let Ok(content) = std::fs::read_to_string("/proc/stat") else { return 0.0 };
+    let Some(line) = content.lines().find(|l| l.starts_with("cpu ")) else { return 0.0 };
+    let v: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    if v.len() < 5 {
+        return 0.0;
     }
-    0.0
+    let total: u64 = v.iter().sum();
+    if total == 0 {
+        return 0.0;
+    }
+    let idle = v[3] + v.get(4).copied().unwrap_or(0); // idle + iowait
+    (total - idle) as f64 * 100.0 / total as f64
 }
 
 fn apply_surfaceflinger() {
@@ -543,117 +537,6 @@ fn apply_surfaceflinger() {
     resetprop("debug.hwui.level", "0");
 }
 
-fn find_thermal_init_services() -> Vec<String> {
-    let mut services = Vec::new();
-    for dir in ["/system/etc/init", "/vendor/etc/init", "/odm/etc/init"] {
-        if let Ok(read_dir) = std::fs::read_dir(dir) {
-            for entry in read_dir.flatten() {
-                if let Ok(content) = std::fs::read_to_string(entry.path()) {
-                    for line in content.lines() {
-                        let trimmed = line.trim_start();
-                        if trimmed.starts_with("service") && line.contains("thermal") {
-                            if let Some(name) = trimmed.split_whitespace().nth(1) {
-                                services.push(name.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    services
-}
-
-fn thermal_prop_matches(key: &str) -> bool {
-    key.contains("init.svc.thermal")
-        || key.contains("thermal-cutoff")
-        || (key.contains("ro.vendor.") && key.contains("thermal"))
-        || key.contains("debug.thermal")
-        || (key.contains("debug_pid") && key.contains("thermal"))
-        || (key.contains("boottime") && key.contains("thermal"))
-        || (key.contains("thermal") && key.contains("running"))
-}
-
-fn apply_disable_thermal() {
-    log_info(comp::PREFS_THERMAL, "disabling thermal engine");
-
-    let _ = Command::new("pkill")
-        .args(["-9", "-f", "thermald|thermal-engine|mtk_thermal"])
-        .status();
-
-    for svc in find_thermal_init_services() {
-        let _ = Command::new("stop").arg(&svc).status();
-    }
-
-    if let Ok(output) = Command::new("getprop").output() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        for line in stdout.lines() {
-            if let Some(key) = bracket_key(line) {
-                if thermal_prop_matches(&key) {
-                    resetprop(&key, "suspended");
-                }
-            }
-        }
-    }
-
-    if let Ok(paths) = glob::glob("/sys/class/thermal/thermal_zone*/mode") {
-        for path in paths.flatten() {
-            if let Some(p_str) = path.to_str() {
-                write_val("disabled", p_str, false);
-            }
-        }
-    }
-
-    if let Ok(paths) = glob::glob("/sys/class/thermal/thermal_zone*/policy") {
-        for path in paths.flatten() {
-            if let Some(p_str) = path.to_str() {
-                write_val("userspace", p_str, false);
-            }
-        }
-    }
-
-    chmod_glob("/sys/devices/virtual/thermal/thermal_zone*/temp", 0o000);
-    chmod_glob("/sys/devices/virtual/thermal/thermal_zone*/trip_point_*", 0o000);
-
-    if let Ok(content) = std::fs::read_to_string("/proc/ppm/policy_status") {
-        for line in content.lines() {
-            if line.contains("FORCE_LIMIT") || line.contains("PWR_THRO") || line.contains("THERMAL") {
-                if let Some(idx) = bracket_key(line) {
-                    write_val(&format!("{} 0", idx), "/proc/ppm/policy_status", true);
-                }
-            }
-        }
-    }
-
-    let gpu_limit = "/proc/gpufreq/gpufreq_power_limited";
-    if std::path::Path::new(gpu_limit).exists() {
-        for key in [
-            "ignore_batt_oc",
-            "ignore_batt_percent",
-            "ignore_low_batt",
-            "ignore_thermal_protect",
-            "ignore_pbm_limited",
-        ] {
-            write_val(&format!("{} 1", key), gpu_limit, true);
-        }
-    }
-
-    let _ = Command::new("cmd")
-        .args(["thermalservice", "override-status", "0"])
-        .status();
-
-    write_val("stop 1", "/proc/mtk_batoc_throttling/battery_oc_protect_stop", true);
-
-    log_verbose(comp::PREFS_THERMAL, "thermal engine disabled");
-}
-
-fn bracket_key(line: &str) -> Option<String> {
-    let start = line.find('[')?;
-    let rest = &line[start + 1..];
-    let end = rest.find(']')?;
-    Some(rest[..end].to_string())
-}
-
 fn truncate_tracing_files(dir: &std::path::Path) {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return;
@@ -696,18 +579,17 @@ fn apply_logd() {
     if state_enabled(&get_state("persist.sys.azenithConfIntg.logd")) {
         log_info(comp::PREFS_LOGD, "stopping logger services");
         for logger in &LIST_LOGGER {
-            let _ = Command::new("stop").arg(logger).status();
+            setprop("ctl.stop", logger);
         }
     } else {
         for logger in &LIST_LOGGER {
-            let _ = Command::new("start").arg(logger).status();
+            setprop("ctl.start", logger);
         }
     }
 }
 
 pub fn prefsettings() -> bool {
     let walt_state = get_state("persist.sys.azenithConfIntg.walttunes");
-    let dthermal_state = get_state("persist.sys.azenithConfIntg.DThermal");
     let sfl_state = get_state("persist.sys.azenithConfIntg.SFL");
     let malisched_state = get_state("persist.sys.azenithConfIntg.malisched");
     let fpsged_state = get_state("persist.sys.azenithConfIntg.fpsged");
@@ -737,10 +619,6 @@ pub fn prefsettings() -> bool {
 
     if state_enabled(&sfl_state) {
         apply_surfaceflinger();
-    }
-
-    if state_enabled(&dthermal_state) {
-        apply_disable_thermal();
     }
 
     if state_enabled(&disabletrace_state) {

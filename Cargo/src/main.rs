@@ -147,6 +147,7 @@ fn main() {
     init_status(); // register binder callbacks (screen/saver/zen) + read initial status
     seed(); // process table + initial state (profile 1/2/3, or 2/NULL if no game is on screen)
     watch_processes(); // periodic process verification to prevent any missed events
+    daemon::focused::start(); // focused root task poll (recovers missed AMS focus callbacks)
     info!(comp::DAEMON, "ready, waiting for callbacks from AMS");
     unsafe { (n.ABinderProcess_joinThreadPool)(); }
 }

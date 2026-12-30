@@ -1,7 +1,7 @@
 // ---------------- profile state + state.toml (state store, like the config store in encore) ----------------
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -29,7 +29,30 @@ static ST: Mutex<St> = Mutex::new(St {
     last: String::new(),
 });
 
+static FOCUS_SEQ: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn st() -> MutexGuard<'static, St> { ST.lock().unwrap_or_else(|e| e.into_inner()) }
+
+pub(crate) fn focus_seq() -> u64 { FOCUS_SEQ.load(Ordering::Acquire) }
+
+pub(crate) fn focused_pkg() -> Option<String> {
+    st().focused.as_ref().map(|(p, _, _)| p.clone())
+}
+
+pub(crate) fn known_packages() -> Vec<String> {
+    let g = st();
+    let mut out: BTreeSet<String> = g.procs.values().map(|(p, _)| p.clone()).collect();
+    if let Some((p, _, _)) = &g.focused {
+        out.insert(p.clone());
+    }
+    out.into_iter().collect()
+}
+
+pub(crate) fn proc_of_pkg(pkg: &str) -> Option<(i32, i32)> {
+    st().procs
+        .iter()
+        .find_map(|(&pid, (p, uid))| (p == pkg).then_some((pid, *uid)))
+}
 
 pub(crate) fn is_app(uid: i32) -> bool { (10000..20000).contains(&(uid % 100000)) }
 
@@ -170,7 +193,21 @@ pub(crate) fn remove_proc(pid: i32, why: &str) {
 pub(crate) fn set_focused(pkg: &str, pid: i32, uid: i32, why: &str) {
     let pkg = procs::base_pkg(pkg).unwrap_or_else(|| pkg.to_string());
     let mut g = st();
-    let s = &mut *g;
+    set_focused_locked(&mut g, pkg, pid, uid, why);
+}
+
+pub(crate) fn set_focused_if_seq(pkg: &str, pid: i32, uid: i32, why: &str, expected_seq: u64) -> bool {
+    let pkg = procs::base_pkg(pkg).unwrap_or_else(|| pkg.to_string());
+    let mut g = st();
+    if FOCUS_SEQ.load(Ordering::Acquire) != expected_seq {
+        return false;
+    }
+    set_focused_locked(&mut g, pkg, pid, uid, why);
+    true
+}
+
+fn set_focused_locked(s: &mut St, pkg: String, pid: i32, uid: i32, why: &str) {
+    FOCUS_SEQ.fetch_add(1, Ordering::AcqRel);
     s.focused = Some((pkg.clone(), pid, uid));
     s.procs.insert(pid, (pkg.clone(), uid));
 

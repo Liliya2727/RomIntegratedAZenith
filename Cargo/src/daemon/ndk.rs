@@ -121,6 +121,25 @@ pub(crate) fn call_i32(b: P, code: u32) -> Option<i32> {
     (r == 0).then_some(v)
 }
 
+/// Reassemble a reply parcel's remaining payload word by word (10 MiB cap),
+/// then delete the parcel. Used for framework structs like `RootTaskInfo`
+/// whose layout changes per Android version.
+pub(crate) fn parcel_words(o: P) -> Option<Vec<u8>> {
+    const MAX_BYTES: usize = 10 * 1024 * 1024;
+    let nd = n();
+    let mut out = Vec::new();
+    let mut v = 0i32;
+    while unsafe { (nd.AParcel_readInt32)(o, &mut v) } == 0 {
+        if out.len() + 4 > MAX_BYTES {
+            unsafe { (nd.AParcel_delete)(o); }
+            return None;
+        }
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    unsafe { (nd.AParcel_delete)(o); }
+    (!out.is_empty()).then_some(out)
+}
+
 unsafe extern "C" fn noop_create(a: P) -> P { a }
 unsafe extern "C" fn noop_destroy(_: P) {}
 unsafe extern "C" fn noop_tx(_: P, _: u32, _: P, _: P) -> i32 { UNKNOWN }
