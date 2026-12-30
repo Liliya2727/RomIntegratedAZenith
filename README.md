@@ -9,7 +9,7 @@ Developed by [@Zexshia](https://t.me/Zexshia) and [@rianixia](https://t.me/riani
 
 ## Quick Start
 
-There is no CI build pipeline in this repo — every maintainer builds the binary themselves.
+Pre-built ROM packages per SoC (`mediatek`, `snapdragon`, `exynos`, `unisoc`, `tensor`, `none`) are built automatically via GitHub Actions on every push/PR to `main` (downloadable from the **Actions** tab), or you can build locally:
 
 ### 1. Clone or fork the repository
 
@@ -20,14 +20,15 @@ cd RomIntegratedAZenith
 
 ### 2. Configure `Config.toml`
 
-Edit [`Config.toml`](Config.toml) **before building** — see the [Build Configuration](#build-configuration-configtoml) section for the full reference.
+Edit [`Config.toml`](Config.toml) **before building** (or override the SoC at build time with `--soc <soc>` / `AZENITH_SOC=<soc>`).
 
 ### 3. Build
 
 ```sh
-./build_binary.sh             # release build
-./build_binary.sh --debug     # debug build
-./build_binary.sh --clean     # clean target first
+./build_binary.sh                  # release build (uses Config.toml)
+./build_binary.sh --soc snapdragon # override [DEVICE] SOC for this build
+./build_binary.sh --debug          # debug build
+./build_binary.sh --clean          # clean target first
 ./build_binary.sh --output /path/to/staging
 ```
 

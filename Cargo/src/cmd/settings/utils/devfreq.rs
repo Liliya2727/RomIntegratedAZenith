@@ -1,6 +1,8 @@
 //! devfreq helpers: unlock / pin device frequencies (GPU, MIF, etc).
 
-use crate::cmd::settings::utils::{which_maxfreq, which_midfreq, which_minfreq};
+use crate::cmd::settings::utils::{which_maxfreq, which_minfreq};
+#[cfg(any(soc = "exynos", soc = "unisoc", soc = "tensor"))]
+use crate::cmd::settings::utils::which_midfreq;
 use crate::cmd::settings::utils::{write_lock, write_unlock};
 use std::path::Path;
 
@@ -27,6 +29,7 @@ pub(crate) fn devfreq_max_perf(path: &str) {
 }
 
 /// max = highest (locked), min = middle frequency (locked).
+#[cfg(any(soc = "exynos", soc = "unisoc", soc = "tensor"))]
 pub(crate) fn devfreq_mid_perf(path: &str) {
     let avail = format!("{}/available_frequencies", path);
     if !Path::new(&avail).exists() { return; }
@@ -38,6 +41,7 @@ pub(crate) fn devfreq_mid_perf(path: &str) {
 }
 
 /// max = min = lowest frequency (locked, power saving mode).
+#[cfg(soc = "unisoc")]
 pub(crate) fn devfreq_min_perf(path: &str) {
     let avail = format!("{}/available_frequencies", path);
     if !Path::new(&avail).exists() { return; }

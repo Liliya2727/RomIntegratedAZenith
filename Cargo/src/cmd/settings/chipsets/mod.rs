@@ -1,19 +1,24 @@
 //! Chipset-specific tweaks.
 //!
-//! The chipset is baked in at build time through `[DEVICE] SOC` in `Config.toml`
-//! (exposed here as [`crate::common::paths::SOC`]), so one binary build carries
-//! exactly one SoC set instead of probing a property at runtime.
+//! The chipset is selected at compile time through `[DEVICE] SOC` in
+//! `Config.toml` (or the `AZENITH_SOC` environment variable), emitted by
+//! `build.rs` as `--cfg soc="<name>"`. Only the selected chipset's module is
+//! compiled into the binary — no code or strings from other SoCs exist in the
+//! build artifact at all.
 //!
 //! Each chipset has three variants sharing the *same step order* — only the
 //! written values differ, not which node gets touched first.
 
+#[cfg(soc = "exynos")]
 pub mod exynos;
+#[cfg(soc = "mediatek")]
 pub mod mediatek;
+#[cfg(soc = "snapdragon")]
 pub mod snapdragon;
+#[cfg(soc = "tensor")]
 pub mod tensor;
+#[cfg(soc = "unisoc")]
 pub mod unisoc;
-
-use crate::common::paths::SOC;
 
 /// Profile variant applied to the chipset.
 #[derive(Clone, Copy, Debug)]
@@ -23,44 +28,51 @@ pub enum ChipsetProfile {
     Powersave,
 }
 
-/// `(balanced, performance, powersave)` tuple for a single SoC.
-type ChipsetFns = (fn(), fn(), fn());
-
-/// Dispatch chipset tweaks for the SoC this binary was built for.
+/// Dispatch chipset tweaks for the SoC this binary was compiled for.
+#[cfg(soc = "mediatek")]
 pub fn apply_chipset(profile: ChipsetProfile) {
-    let (balanced, performance, powersave): ChipsetFns = match SOC {
-        "mediatek" => (
-            mediatek::mediatek_balance,
-            mediatek::mediatek_performance,
-            mediatek::mediatek_powersave,
-        ),
-        "snapdragon" => (
-            snapdragon::snapdragon_balance,
-            snapdragon::snapdragon_performance,
-            snapdragon::snapdragon_powersave,
-        ),
-        "exynos" => (
-            exynos::exynos_balance,
-            exynos::exynos_performance,
-            exynos::exynos_powersave,
-        ),
-        "unisoc" => (
-            unisoc::unisoc_balance,
-            unisoc::unisoc_performance,
-            unisoc::unisoc_powersave,
-        ),
-        "tensor" => (
-            tensor::tensor_balance,
-            tensor::tensor_performance,
-            tensor::tensor_powersave,
-        ),
-        // "none" (atau nilai yang gagal divalidasi build.rs) -> tanpa tweak khusus.
-        _ => return,
-    };
-
     match profile {
-        ChipsetProfile::Balanced => balanced(),
-        ChipsetProfile::Performance => performance(),
-        ChipsetProfile::Powersave => powersave(),
+        ChipsetProfile::Balanced => mediatek::mediatek_balance(),
+        ChipsetProfile::Performance => mediatek::mediatek_performance(),
+        ChipsetProfile::Powersave => mediatek::mediatek_powersave(),
     }
 }
+
+#[cfg(soc = "snapdragon")]
+pub fn apply_chipset(profile: ChipsetProfile) {
+    match profile {
+        ChipsetProfile::Balanced => snapdragon::snapdragon_balance(),
+        ChipsetProfile::Performance => snapdragon::snapdragon_performance(),
+        ChipsetProfile::Powersave => snapdragon::snapdragon_powersave(),
+    }
+}
+
+#[cfg(soc = "exynos")]
+pub fn apply_chipset(profile: ChipsetProfile) {
+    match profile {
+        ChipsetProfile::Balanced => exynos::exynos_balance(),
+        ChipsetProfile::Performance => exynos::exynos_performance(),
+        ChipsetProfile::Powersave => exynos::exynos_powersave(),
+    }
+}
+
+#[cfg(soc = "unisoc")]
+pub fn apply_chipset(profile: ChipsetProfile) {
+    match profile {
+        ChipsetProfile::Balanced => unisoc::unisoc_balance(),
+        ChipsetProfile::Performance => unisoc::unisoc_performance(),
+        ChipsetProfile::Powersave => unisoc::unisoc_powersave(),
+    }
+}
+
+#[cfg(soc = "tensor")]
+pub fn apply_chipset(profile: ChipsetProfile) {
+    match profile {
+        ChipsetProfile::Balanced => tensor::tensor_balance(),
+        ChipsetProfile::Performance => tensor::tensor_performance(),
+        ChipsetProfile::Powersave => tensor::tensor_powersave(),
+    }
+}
+
+#[cfg(soc = "none")]
+pub fn apply_chipset(_profile: ChipsetProfile) {}

@@ -16,10 +16,12 @@ pub(crate) fn read_freqs(path: &str) -> Vec<u64> {
     freqs
 }
 
+#[cfg(not(soc = "none"))]
 pub(crate) fn which_maxfreq(path: &str) -> Option<u64> {
     read_freqs(path).into_iter().max()
 }
 
+#[cfg(not(soc = "none"))]
 pub(crate) fn which_minfreq(path: &str) -> Option<u64> {
     read_freqs(path).into_iter().min()
 }
@@ -46,6 +48,7 @@ pub(crate) fn setfreqs(file: &str, target: u64) -> u64 {
 }
 
 /// Maximum GPU frequency parsed from the MediaTek OPP dump.
+#[cfg(soc = "mediatek")]
 pub(crate) fn get_mtk_gpu_max_freq() -> Option<u64> {
     let content = fs::read_to_string("/proc/gpufreq/gpufreq_opp_dump").unwrap_or_default();
     content.lines()

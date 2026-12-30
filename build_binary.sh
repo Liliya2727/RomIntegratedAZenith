@@ -7,6 +7,7 @@
 #   ./build_binary.sh                 # release build
 #   ./build_binary.sh --debug         # debug build
 #   ./build_binary.sh --clean         # cargo clean first
+#   ./build_binary.sh --soc SOC       # override [DEVICE] SOC (mediatek|snapdragon|exynos|unisoc|tensor|none)
 #   ./build_binary.sh --output DIR    # stage into DIR (default: ./output)
 #   ./build_binary.sh --help
 #
@@ -54,6 +55,12 @@ while [ $# -gt 0 ]; do
 		;;
 	--clean)
 		CLEAN=1
+		;;
+	--soc)
+		[ $# -ge 2 ] || die "--soc needs a value (mediatek|snapdragon|exynos|unisoc|tensor|none)"
+		AZENITH_SOC="$2"
+		export AZENITH_SOC
+		shift
 		;;
 	--output)
 		[ $# -ge 2 ] || die "--output needs a directory"

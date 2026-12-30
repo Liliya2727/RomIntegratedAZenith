@@ -1,0 +1,98 @@
+name: CI Build & Package
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (${{ matrix.soc }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        soc: [mediatek, snapdragon, exynos, unisoc, tensor, none]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Cargo
+          shared-key: android-aarch64
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Configure Android NDK
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            echo "error: Android NDK not found on runner" >&2
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Build vendor.azenith-service (${{ matrix.soc }})
+        run: ./build_binary.sh --soc "${{ matrix.soc }}" --output "dist/${{ matrix.soc }}/raw"
+
+      - name: Package ROM artifact (${{ matrix.soc }})
+        id: pkg
+        run: |
+          VERSION=$(tr -d '[:space:]' < version)
+          SOC="${{ matrix.soc }}"
+          PKG_NAME="AZenith-v${VERSION}-${SOC}"
+          STAGE="dist/${PKG_NAME}"
+
+          mkdir -p \
+            "$STAGE/vendor/bin/hw" \
+            "$STAGE/vendor/etc/init" \
+            "$STAGE/sepolicy" \
+            "$STAGE/docs"
+
+          install -m 755 "dist/${SOC}/raw/vendor.azenith-service" "$STAGE/vendor/bin/hw/vendor.azenith-service"
+          install -m 644 init.azenith.rc "$STAGE/vendor/etc/init/init.azenith.rc"
+          install -m 644 azenith_sepolicy.cil vendor_sepolicy.cil "$STAGE/sepolicy/"
+          install -m 644 GUIDE.md sepolicyguide.md listproperties.md "$STAGE/docs/"
+          install -m 644 Config.toml README.md LICENSE version "$STAGE/"
+
+          # Record the built SoC and binary checksum inside the package.
+          {
+            echo "version=${VERSION}"
+            echo "soc=${SOC}"
+            echo "commit=${GITHUB_SHA}"
+          } > "$STAGE/BUILD_INFO"
+          (cd "$STAGE" && sha256sum vendor/bin/hw/vendor.azenith-service > SHA256SUMS)
+
+          mkdir -p packages
+          (cd "$STAGE" && zip -r "../../packages/${PKG_NAME}.zip" .)
+          sha256sum "packages/${PKG_NAME}.zip" > "packages/${PKG_NAME}.zip.sha256"
+
+          echo "pkg_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh "packages/${PKG_NAME}.zip"
+          cat "packages/${PKG_NAME}.zip.sha256"
+
+      - name: Upload artifact (${{ matrix.soc }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.pkg_name }}
+          path: |
+            packages/${{ steps.pkg.outputs.pkg_name }}.zip
+            packages/${{ steps.pkg.outputs.pkg_name }}.zip.sha256
+          if-no-files-found: error
+          retention-days: 30

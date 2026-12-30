@@ -102,6 +102,7 @@ fn main() {
 
     let config = manifest.join("..").join("Config.toml");
     println!("cargo:rerun-if-changed={}", config.display());
+    println!("cargo:rerun-if-env-changed=AZENITH_SOC");
 
     let raw = match fs::read_to_string(&config) {
         Ok(text) => text,
@@ -143,10 +144,15 @@ fn main() {
         out.push_str(&format!("pub(crate) const {konst}: &str = \"{}\";\n", escape(&path)));
     }
 
-    // Pass 3: device configuration from the [DEVICE] table.
+    // Pass 3: device configuration from the [DEVICE] table (or AZENITH_SOC env).
+    // Emitted as a rustc `--cfg soc="<name>"` so only the selected chipset
+    // module is compiled into the binary — zero code/strings from other SoCs.
+    let soc = resolve_soc(&parse_section(&raw, "DEVICE"));
+    println!("cargo:rustc-check-cfg=cfg(soc, values(\"none\", \"mediatek\", \"snapdragon\", \"exynos\", \"unisoc\", \"tensor\"))");
+    println!("cargo:rustc-cfg=soc=\"{soc}\"");
     out.push_str(&format!(
-        "pub(crate) const SOC: &str = \"{}\";\n",
-        escape(&resolve_soc(&parse_section(&raw, "DEVICE")))
+        "#[allow(dead_code)]\npub(crate) const SOC: &str = \"{}\";\n",
+        escape(&soc)
     ));
 
     let dest = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join("paths.rs");
@@ -222,7 +228,11 @@ fn parse_section(text: &str, wanted: &str) -> BTreeMap<String, String> {
 /// numeric values (0-5, from the former `soctype` prop) are still accepted so a
 /// migration does not silently break.
 fn resolve_soc(device: &BTreeMap<String, String>) -> String {
-    let Some(value) = device.get("SOC").map(|v| v.trim().to_ascii_lowercase()) else {
+    let env_soc = env::var("AZENITH_SOC")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    let Some(value) = env_soc.or_else(|| device.get("SOC").map(|v| v.trim().to_ascii_lowercase())) else {
         return SOC_DEFAULT.to_string();
     };
     if value.is_empty() {

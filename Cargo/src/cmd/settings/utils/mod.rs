@@ -4,6 +4,7 @@
 //! `use crate::cmd::settings::utils::*;`.
 
 pub(crate) mod apps;
+#[cfg(any(soc = "mediatek", soc = "exynos", soc = "unisoc", soc = "tensor"))]
 pub(crate) mod devfreq;
 pub(crate) mod freq;
 pub(crate) mod governor;
@@ -13,6 +14,7 @@ pub(crate) mod scheme;
 pub(crate) mod sysfs;
 
 pub(crate) use self::apps::*;
+#[cfg(any(soc = "mediatek", soc = "exynos", soc = "unisoc", soc = "tensor"))]
 pub(crate) use self::devfreq::*;
 pub(crate) use self::freq::*;
 pub(crate) use self::governor::*;
