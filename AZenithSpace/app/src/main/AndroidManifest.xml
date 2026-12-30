@@ -74,6 +74,18 @@
             android:name=".RefreshRateReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".SidePanelReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.android.azenithspace.ACTION_SHOW_SIDEPANEL" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".ui.sidepanel.ZXSidePanelService"
             android:exported="false"

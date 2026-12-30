@@ -12,9 +12,9 @@ use vendor::azenith::IAZenithService::{BnAZenithService, IAZenithService};
 
 use crate::common::log::{comp, error, info};
 use crate::common::paths::STATE_FILE;
-use crate::daemon::{applist, perapp, profiler, status, tools};
+use crate::daemon::{applist, perapp, profiler, status, tools, touchrec};
 
-pub(crate) const IFACE_VERSION: i32 = 6;
+pub(crate) const IFACE_VERSION: i32 = 7;
 
 const SERVICE_NAME: &str = "vendor.azenith.IAZenithService/default";
 
@@ -184,6 +184,39 @@ impl IAZenithService for AZenithService {
 
     fn getAppConfig(&self, pkg: &str) -> BinderResult<String> {
         Ok(perapp::get_kv(pkg))
+    }
+
+    fn startFpsRecord(&self, pkg: &str) -> BinderResult<bool> {
+        Ok(tools::start_fps_record(pkg))
+    }
+
+    fn stopFpsRecord(&self) -> BinderResult<bool> {
+        Ok(tools::stop_fps_record())
+    }
+
+    fn getFpsRecordState(&self) -> BinderResult<String> {
+        Ok(tools::fps_record_state())
+    }
+
+    fn startTouchRecord(&self, out_path: &str, status_path: &str, stop_flag_path: &str) -> BinderResult<bool> {
+        Ok(touchrec::start_record(
+            out_path.to_string(),
+            status_path.to_string(),
+            stop_flag_path.to_string(),
+        ))
+    }
+
+    fn playTouchMacro(&self, file_path: &str, speed: f32, loop_count: i32, stop_flag_path: &str) -> BinderResult<bool> {
+        Ok(touchrec::start_play(
+            file_path.to_string(),
+            speed,
+            loop_count,
+            stop_flag_path.to_string(),
+        ))
+    }
+
+    fn stopTouchMacro(&self) -> BinderResult<bool> {
+        Ok(touchrec::stop_all())
     }
 }
 

@@ -269,6 +269,24 @@ object RomAZenithClient {
             out
         }
 
+    fun startFpsRecord(pkg: String): Boolean =
+        withService(false) { if (it.apiVersion >= 7) it.startFpsRecord(pkg) else false }
+
+    fun stopFpsRecord(): Boolean =
+        withService(false) { if (it.apiVersion >= 7) it.stopFpsRecord() else false }
+
+    fun getFpsRecordState(): String =
+        withService("idle") { if (it.apiVersion >= 7) it.fpsRecordState.orEmpty().ifBlank { "idle" } else "idle" }
+
+    fun startTouchRecord(outPath: String, statusPath: String, stopFlagPath: String): Boolean =
+        withService(false) { if (it.apiVersion >= 7) it.startTouchRecord(outPath, statusPath, stopFlagPath) else false }
+
+    fun playTouchMacro(filePath: String, speed: Float, loopCount: Int, stopFlagPath: String): Boolean =
+        withService(false) { if (it.apiVersion >= 7) it.playTouchMacro(filePath, speed, loopCount, stopFlagPath) else false }
+
+    fun stopTouchMacro(): Boolean =
+        withService(false) { if (it.apiVersion >= 7) it.stopTouchMacro() else false }
+
     fun observeProfileValue(): Flow<String> = flow {
         while (true) {
             emit(getProfile().toString())

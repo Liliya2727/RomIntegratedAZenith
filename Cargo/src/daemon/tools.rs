@@ -135,7 +135,58 @@ fn find_layer_for_pkg(pkg: &str) -> Option<String> {
     fallback
 }
 
+/// Parse `dumpsys gfxinfo <pkg> framestats` (`PROFILEDATA` CSV rows) into FPS.
+/// Column 13 is `FrameCompleted` (ns); column 1 is `IntendedVsync` (ns).
+pub(crate) fn parse_gfxinfo_fps(raw: &str) -> i32 {
+    let mut in_data = false;
+    let mut timestamps: Vec<i64> = Vec::with_capacity(128);
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed == "---PROFILEDATA---" {
+            in_data = !in_data;
+            continue;
+        }
+        if !in_data || trimmed.starts_with("Flags,") {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split(',').collect();
+        if cols.len() < 14 {
+            continue;
+        }
+        let Ok(flags) = cols[0].trim().parse::<i64>() else {
+            continue;
+        };
+        if flags != 0 {
+            continue;
+        }
+        let Ok(completed_ns) = cols[13].trim().parse::<i64>() else {
+            continue;
+        };
+        if completed_ns > 0 {
+            timestamps.push(completed_ns);
+        }
+    }
+    if timestamps.len() < 2 {
+        return 0;
+    }
+    timestamps.sort_unstable();
+    let latest = *timestamps.last().unwrap();
+    let window_start = latest.saturating_sub(1_000_000_000);
+    let in_window: Vec<i64> = timestamps
+        .into_iter()
+        .filter(|&t| t >= window_start)
+        .collect();
+    if in_window.len() < 2 {
+        return 0;
+    }
+    let span_ns = (*in_window.last().unwrap() - in_window[0]).max(1);
+    let frames = (in_window.len() - 1) as f64;
+    ((frames * 1_000_000_000.0 / span_ns as f64).round() as i32).clamp(0, 240)
+}
+
 /// On-demand Live FPS reading for the active foreground game/app (cached 800ms).
+/// Uses `dumpsys SurfaceFlinger --latency <layer>` first, falling back to
+/// `dumpsys gfxinfo <pkg> framestats` when `--latency` yields no frames.
 pub(crate) fn live_fps() -> i32 {
     {
         let cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -150,6 +201,7 @@ pub(crate) fn live_fps() -> i32 {
         .active
         .as_ref()
         .map(|(p, _)| p.clone())
+        .or_else(crate::daemon::state::focused_pkg)
         .unwrap_or_default();
     if active_pkg.is_empty() || active_pkg == "NULL" {
         let mut cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -181,7 +233,6 @@ pub(crate) fn live_fps() -> i32 {
         {
             fps = parse_sf_latency_fps(&String::from_utf8_lossy(&out.stdout));
         }
-        // If cached layer went stale (0 frames), re-discover once.
         if fps == 0 {
             if let Some(fresh) = find_layer_for_pkg(&active_pkg) {
                 if fresh != *l {
@@ -199,12 +250,104 @@ pub(crate) fn live_fps() -> i32 {
         }
     }
 
+    // Fallback: `dumpsys gfxinfo <pkg> framestats` (works on Android 10-16 BLAST layers).
+    if fps == 0 {
+        if let Ok(out) = Command::new("/system/bin/dumpsys")
+            .args(["gfxinfo", &active_pkg, "framestats"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            fps = parse_gfxinfo_fps(&String::from_utf8_lossy(&out.stdout));
+        }
+    }
+
     let mut cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache.last_fps = fps;
     cache.sampled_at = Some(Instant::now());
     cache.cached_pkg = active_pkg;
     cache.cached_layer = resolved_layer;
     fps
+}
+
+// ---------------- FPS Session Recorder ----------------
+
+static FPS_REC_ACTIVE: AtomicBool = AtomicBool::new(false);
+static FPS_REC_STATE: Mutex<String> = Mutex::new(String::new());
+
+fn set_fps_rec_state(s: String) {
+    *FPS_REC_STATE.lock().unwrap_or_else(|e| e.into_inner()) = s;
+}
+
+pub(crate) fn fps_record_state() -> String {
+    let s = FPS_REC_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if s.is_empty() { "idle".to_string() } else { s }
+}
+
+pub(crate) fn start_fps_record(pkg: &str) -> bool {
+    if FPS_REC_ACTIVE.swap(true, Ordering::AcqRel) {
+        return true;
+    }
+    let clean_pkg = if pkg.trim().is_empty() {
+        crate::daemon::state::st()
+            .active
+            .as_ref()
+            .map(|(p, _)| p.clone())
+            .unwrap_or_else(|| "session".to_string())
+    } else {
+        pkg.trim().to_string()
+    };
+    let slug = format!(
+        "FPS_{}_{}",
+        clean_pkg.replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "_"),
+        timestamp_slug()
+    );
+    let csv_name = format!("{slug}.csv");
+    set_fps_rec_state(format!("recording {csv_name}"));
+
+    std::thread::spawn(move || {
+        let dir = "/sdcard/Android/data/com.android.azenithspace/files/frameratedata";
+        let _ = fs::create_dir_all(dir);
+        let csv_path = format!("{dir}/{csv_name}");
+        let json_path = format!("{dir}/{slug}.json");
+        let mut samples: Vec<(u64, i32)> = Vec::with_capacity(600);
+        while FPS_REC_ACTIVE.load(Ordering::Acquire) {
+            let fps = live_fps();
+            if fps > 0 {
+                samples.push((now_epoch_ms(), fps));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if samples.len() < 5 {
+            set_fps_rec_state("idle".to_string());
+            return;
+        }
+        let mut csv = String::from("timestamp_ms,fps\n");
+        let mut fps_vals: Vec<i32> = Vec::with_capacity(samples.len());
+        for &(ts, fps) in &samples {
+            csv.push_str(&format!("{ts},{fps}\n"));
+            fps_vals.push(fps);
+        }
+        let _ = fs::write(&csv_path, csv);
+        fps_vals.sort_unstable();
+        let sum: i64 = fps_vals.iter().map(|&v| v as i64).sum();
+        let avg = sum as f64 / fps_vals.len() as f64;
+        let min = *fps_vals.first().unwrap_or(&0);
+        let max = *fps_vals.last().unwrap_or(&0);
+        let low1 = fps_vals[(fps_vals.len() / 100).min(fps_vals.len() - 1)];
+        let json = format!(
+            "{{\"package\":\"{clean_pkg}\",\"samples\":{},\"avg_fps\":{avg:.1},\"min_fps\":{min},\"max_fps\":{max},\"low_1pct\":{low1},\"incomplete\":false}}\n",
+            fps_vals.len()
+        );
+        let _ = fs::write(&json_path, json);
+        set_fps_rec_state("idle".to_string());
+        info!(comp::DAEMON, "fps record saved: {csv_path} (avg={avg:.1}, samples={})", fps_vals.len());
+    });
+    true
+}
+
+pub(crate) fn stop_fps_record() -> bool {
+    FPS_REC_ACTIVE.swap(false, Ordering::AcqRel)
 }
 
 // ---------------- Bypass / Standby Charging ----------------
@@ -466,7 +609,7 @@ pub(crate) fn grant_space_permissions_async() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_screenrec_args, parse_sf_latency_fps};
+    use super::{parse_gfxinfo_fps, parse_screenrec_args, parse_sf_latency_fps};
 
     #[test]
     fn parses_60fps_sf_latency() {
@@ -477,6 +620,19 @@ mod tests {
             s.push_str(&format!("{t}\t{t}\t{t}\n"));
         }
         let fps = parse_sf_latency_fps(&s);
+        assert!((59..=61).contains(&fps), "expected ~60 fps, got {fps}");
+    }
+
+    #[test]
+    fn parses_gfxinfo_framestats_60fps() {
+        let mut s = String::from("---PROFILEDATA---\nFlags,IntendedVsync,Vsync,OldestInputEvent,NewestInputEvent,HandleInputStart,AnimationStart,PerformTraversalsStart,DrawStart,SyncQueued,SyncStart,IssueDrawCommandsStart,SwapBuffers,FrameCompleted\n");
+        let base: i64 = 2_000_000_000_000;
+        for i in 0..61 {
+            let t = base + i * 16_666_667;
+            s.push_str(&format!("0,{t},0,0,0,0,0,0,0,0,0,0,0,{t}\n"));
+        }
+        s.push_str("---PROFILEDATA---\n");
+        let fps = parse_gfxinfo_fps(&s);
         assert!((59..=61).contains(&fps), "expected ~60 fps, got {fps}");
     }
 

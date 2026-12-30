@@ -1,7 +1,7 @@
 package vendor.azenith;
 
 interface IAZenithService {
-    const int VERSION = 6;
+    const int VERSION = 7;
 
     int getApiVersion();
     boolean setDisabled(boolean disabled);
@@ -36,4 +36,12 @@ interface IAZenithService {
     // v6 — Per-app game overrides
     boolean setAppConfig(in String pkg, in String key, in String value);
     String getAppConfig(in String pkg);
+
+    // v7 — FPS Session Recorder & Touch Macro
+    boolean startFpsRecord(in String pkg);
+    boolean stopFpsRecord();
+    String getFpsRecordState();
+    boolean startTouchRecord(in String outPath, in String statusPath, in String stopFlagPath);
+    boolean playTouchMacro(in String filePath, float speed, int loopCount, in String stopFlagPath);
+    boolean stopTouchMacro();
 }

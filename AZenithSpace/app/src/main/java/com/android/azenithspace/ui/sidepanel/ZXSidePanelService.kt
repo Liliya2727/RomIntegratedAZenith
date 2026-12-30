@@ -2484,12 +2484,9 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
         fpsSamplerJob = serviceScope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(1_000L)
-                val pkg = activeGamePackage
-                if (pkg.isNullOrBlank()) {
-                    continue
-                }
+                val pkg = activeGamePackage.orEmpty()
                 val cap = panelState.fpsCap.coerceAtLeast(60)
-                val sampled = telemetryCollector.sampleFps(pkg, checkRootGranted(), cap)
+                val sampled = telemetryCollector.sampleFps(pkg, false, cap)
                 withContext(Dispatchers.Main) {
                     if (sampled > 0) {
                         panelState.currentFps = sampled
@@ -3247,10 +3244,51 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
     private var onRecordLastTapMs: Long = 0L
 
     private fun onMonitorTap() {
-        // Live FPS recording is deferred to Phase 6 in ROM-integrated mode.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - onRecordLastTapMs < 500L) return
+        onRecordLastTapMs = now
+        val wasRecording = panelState.recordState.startsWith("recording")
+        if (wasRecording) {
+            panelState.recordState = "idle"
+        } else {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            panelState.recordState = "recording FPS_optimistic_${stamp}.csv"
+            panelState.recordFinishedOutcome = null
+            panelState.recordFinishedUntilMs = 0L
+            serviceScope.launch(Dispatchers.Main) {
+                delay(500L)
+                if (isPanelExpanded || isWindowFullScreen) {
+                    collapsePanel()
+                }
+            }
+        }
+        serviceScope.launch(Dispatchers.IO) {
+            if (wasRecording) {
+                RomAZenithClient.stopFpsRecord()
+            } else {
+                val ok = RomAZenithClient.startFpsRecord(activeGamePackage.orEmpty())
+                if (!ok) {
+                    withContext(Dispatchers.Main) {
+                        panelState.recordState = "idle"
+                        panelState.showToast("FPS recorder unavailable", "warning")
+                    }
+                }
+            }
+        }
     }
 
-    private fun readRecordOutcomeFor(sessionBase: String): String = "too_short"
+    private fun readRecordOutcomeFor(sessionBase: String): String {
+        val dir = File("/sdcard/Android/data/$packageName/files/frameratedata")
+        val jsonFile = File(dir, "$sessionBase.json")
+        if (jsonFile.isFile) {
+            val incomplete = runCatching {
+                JSONObject(jsonFile.readText()).optBoolean("incomplete", false)
+            }.getOrDefault(false)
+            return if (incomplete) "incomplete" else "saved"
+        }
+        val csvFile = File(dir, "$sessionBase.csv")
+        return if (csvFile.isFile) "incomplete" else "too_short"
+    }
 
     private fun startRealTelemetryMonitor() {
         telemetryJob?.cancel()
@@ -3352,10 +3390,39 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
                         }
                     }
 
-                    val nextRecordState: String? = null
-                    val updateRecordOutcome = false
-                    val nextRecordOutcome: String? = null
-                    val nextRecordFinishedUntilMs = 0L
+                    val recordStateText = if (daemonRunning) RomAZenithClient.getFpsRecordState().trim() else ""
+                    var nextRecordState: String? = null
+                    var updateRecordOutcome = false
+                    var nextRecordOutcome: String? = null
+                    var nextRecordFinishedUntilMs = 0L
+                    if (recordStateText.isNotEmpty()) {
+                        val previous = lastObservedRecordState
+                        val isRecording = recordStateText.startsWith("recording")
+                        if (previous.startsWith("recording") && !isRecording) {
+                            val lastFile = previous.removePrefix("recording ").trim()
+                            if (lastFile.isNotEmpty()) {
+                                val base = lastFile.removeSuffix(".csv")
+                                val outcome = readRecordOutcomeFor(base)
+                                updateRecordOutcome = true
+                                nextRecordOutcome = outcome
+                                nextRecordFinishedUntilMs = android.os.SystemClock.elapsedRealtime() + 3000L
+                                val (toastMsg, toastIcon) = when (outcome) {
+                                    "saved" -> "Record saved" to "videocam"
+                                    "too_short" -> "Record discarded (too short)" to "warning"
+                                    else -> "Record incomplete" to "warning"
+                                }
+                                withContext(Dispatchers.Main) {
+                                    panelState.showToast(toastMsg, toastIcon)
+                                }
+                            }
+                        } else if (isRecording) {
+                            updateRecordOutcome = true
+                            nextRecordOutcome = null
+                            nextRecordFinishedUntilMs = 0L
+                        }
+                        nextRecordState = recordStateText
+                        lastObservedRecordState = recordStateText
+                    }
                     val nextRecordGameActive = isGameActiveInGameInfo(rootGranted)
 
                     val rawProfileCode = if (daemonRunning) {
@@ -3712,26 +3779,99 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
         return n
     }
 
-    private fun runDedicatedRootCommand(
-        cmd: String,
-        onStarted: (Process) -> Unit
-    ): Pair<Int, String> {
-        return try {
-            val proc = ProcessBuilder("su", "-c", cmd).start()
-            onStarted(proc)
-            val errText = runCatching {
-                proc.errorStream.bufferedReader().use { it.readText().trim() }
-            }.getOrDefault("")
-            val code = proc.waitFor()
-            code to errText
-        } catch (e: Exception) {
-            -1 to (e.message ?: "su failed")
-        }
-    }
-
     private fun startTouchRecord() {
-        panelState.touchRecPhase = TouchRecPhase.IDLE
-        panelState.showToast(getString(R.string.sidepanel_toast_touchrec_requires_root), "touch_app")
+        if (panelState.touchRecPhase != TouchRecPhase.IDLE) return
+        stopTouchPlayback()
+        if (isPanelExpanded || isWindowFullScreen) {
+            collapsePanel()
+        }
+
+        val nextNum = nextTouchRecordNumber()
+        val id = "rec_${System.currentTimeMillis()}"
+        val dir = touchRecordDir()
+        val outFile = File(dir, "$id.json")
+        val statusFile = File(dir, "$id.status")
+        val stopFlagFile = File(dir, "$id.stop")
+        activeTouchRecStopFlagPath = stopFlagFile.absolutePath
+        activeTouchRecOutPath = outFile.absolutePath
+        panelState.touchRecStartMs = 0L
+        panelState.touchRecPhase = TouchRecPhase.STANDBY
+
+        touchRecJob?.cancel()
+        touchRecJob = serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                statusFile.delete()
+                stopFlagFile.delete()
+                outFile.delete()
+            }
+            val started = RomAZenithClient.startTouchRecord(
+                outFile.absolutePath,
+                statusFile.absolutePath,
+                stopFlagFile.absolutePath
+            )
+            if (!started) {
+                activeTouchRecStopFlagPath = null
+                activeTouchRecOutPath = null
+                withContext(Dispatchers.Main) {
+                    panelState.touchRecPhase = TouchRecPhase.IDLE
+                    panelState.showToast("Touch recorder requires AZenith daemon v7", "touch_app")
+                }
+                return@launch
+            }
+
+            var enteredRecording = false
+            var finalStatus = ""
+            while (isActive) {
+                delay(60L)
+                val st = runCatching {
+                    if (statusFile.exists() && statusFile.canRead()) statusFile.readText().trim() else ""
+                }.getOrDefault("")
+                if (!enteredRecording && st == "recording") {
+                    enteredRecording = true
+                    withContext(Dispatchers.Main) {
+                        if (panelState.touchRecPhase == TouchRecPhase.STANDBY) {
+                            panelState.touchRecStartMs = SystemClock.elapsedRealtime()
+                            panelState.touchRecPhase = TouchRecPhase.RECORDING
+                        }
+                    }
+                }
+                if (st == "done" || st.startsWith("error:")) {
+                    finalStatus = st
+                    break
+                }
+            }
+
+            runCatching {
+                statusFile.delete()
+                stopFlagFile.delete()
+            }
+            activeTouchRecStopFlagPath = null
+            activeTouchRecOutPath = null
+
+            if (finalStatus == "done" && outFile.exists() && outFile.length() > 2L) {
+                val durationMs = runCatching {
+                    JSONObject(outFile.readText()).optLong("duration_ms", 0L)
+                }.getOrDefault(0L)
+                withContext(Dispatchers.Main) {
+                    pendingTouchRecId = id
+                    pendingTouchRecFilePath = outFile.absolutePath
+                    pendingTouchRecNumber = nextNum
+                    panelState.pendingTouchRecDurationMs = durationMs
+                    panelState.touchRecStartMs = 0L
+                    panelState.touchRecPhase = TouchRecPhase.REVIEW
+                }
+                return@launch
+            }
+
+            runCatching { outFile.delete() }
+            withContext(Dispatchers.Main) {
+                panelState.touchRecPhase = TouchRecPhase.IDLE
+                panelState.touchRecStartMs = 0L
+                if (finalStatus.startsWith("error:")) {
+                    panelState.showToast(finalStatus.removePrefix("error:").trim(), "touch_app")
+                }
+            }
+        }
     }
 
     private fun confirmSavePendingTouchRecord() {
@@ -3795,6 +3935,9 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
         if (stopPath != null) {
             runCatching { File(stopPath).createNewFile() }
         }
+        serviceScope.launch(Dispatchers.IO) {
+            RomAZenithClient.stopTouchMacro()
+        }
         if (cancel) {
             touchRecJob?.cancel()
             touchRecJob = null
@@ -3852,11 +3995,33 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
                 runCatching { playStopFile.delete() }
                 return@launch
             }
-            withContext(Dispatchers.Main) {
-                if (panelState.playingTouchRecordId == item.id) {
-                    panelState.playingTouchRecordId = null
-                    panelState.playingTouchRecordStartMs = 0L
-                    panelState.showToast(getString(R.string.sidepanel_toast_touchrec_requires_root), "touch_app")
+            val loopArg = if (item.loopMode) 0 else 1
+            val started = RomAZenithClient.playTouchMacro(
+                item.filePath,
+                item.speed.coerceIn(0.5f, 2.0f),
+                loopArg,
+                playStopFile.absolutePath
+            )
+            if (!started) {
+                runCatching { playStopFile.delete() }
+                withContext(Dispatchers.Main) {
+                    if (panelState.playingTouchRecordId == item.id) {
+                        panelState.playingTouchRecordId = null
+                        panelState.playingTouchRecordStartMs = 0L
+                        panelState.showToast("Touch playback requires AZenith daemon v7", "touch_app")
+                    }
+                }
+                return@launch
+            }
+            if (!item.loopMode) {
+                val waitMs = ((item.durationMs.coerceAtLeast(300L)) / item.speed.coerceIn(0.5f, 2.0f)).toLong() + 300L
+                delay(waitMs)
+                runCatching { playStopFile.delete() }
+                withContext(Dispatchers.Main) {
+                    if (panelState.playingTouchRecordId == item.id) {
+                        panelState.playingTouchRecordId = null
+                        panelState.playingTouchRecordStartMs = 0L
+                    }
                 }
             }
         }
@@ -3881,8 +4046,7 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
         panelState.playingTouchRecordStartMs = 0L
         if (wasPlaying) {
             serviceScope.launch(Dispatchers.IO) {
-                // Give archdaemon --touchrec time to observe the stop flag and emit
-                // clean MT slot + BTN_TOUCH=0 release before falling back to SIGTERM.
+                RomAZenithClient.stopTouchMacro()
                 var waitedMs = 0L
                 while (waitedMs < 350L && proc != null && runCatching { proc.isAlive }.getOrDefault(false)) {
                     delay(25L)
