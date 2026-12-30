@@ -80,6 +80,12 @@ done
 
 [ -f "$CARGO_DIR/Cargo.toml" ] || die "Cargo project not found at $CARGO_DIR"
 
+# Resolve relative --output paths before `cd "$CARGO_DIR"` below.
+case "$OUT_DIR" in
+/*) ;;
+*) OUT_DIR="$PWD/$OUT_DIR" ;;
+esac
+
 # ---------------------------------------------------------------------------
 # 1. Pick the toolchain
 # ---------------------------------------------------------------------------
