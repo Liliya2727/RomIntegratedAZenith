@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.PowerManager
 import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 /**
@@ -22,6 +25,15 @@ object RebootManager {
 
     val rebootRequired = mutableStateOf(false)
     val changedLabels = mutableStateOf<List<String>>(emptyList())
+
+    private val _pendingReboot = MutableStateFlow(false)
+    val pendingReboot: StateFlow<Boolean> = _pendingReboot.asStateFlow()
+
+    private val _dirtyKeys = MutableStateFlow<Set<String>>(emptySet())
+    val dirtyKeys: StateFlow<Set<String>> = _dirtyKeys.asStateFlow()
+
+    private val _revertVersion = MutableStateFlow(0)
+    val revertVersion: StateFlow<Int> = _revertVersion.asStateFlow()
 
     private val TRACKED_SETTINGS = mapOf(
         "schedtunes" to TrackedSetting("schedtunes", "Sched Tunes"),
@@ -54,8 +66,11 @@ object RebootManager {
     }
 
     private fun recomputeLocked() {
-        rebootRequired.value = pendingKeys.isNotEmpty()
-        changedLabels.value = pendingKeys.map { labelFor(it) }
+        val dirty = pendingKeys.toSet()
+        rebootRequired.value = dirty.isNotEmpty()
+        changedLabels.value = dirty.map { labelFor(it) }
+        _pendingReboot.value = dirty.isNotEmpty()
+        _dirtyKeys.value = dirty
     }
 
     suspend fun refreshModuleFlag() = withContext(Dispatchers.IO) {
@@ -70,6 +85,7 @@ object RebootManager {
         synchronized(lock) {
             pendingKeys.clear()
             recomputeLocked()
+            _revertVersion.value = _revertVersion.value + 1
         }
     }
 

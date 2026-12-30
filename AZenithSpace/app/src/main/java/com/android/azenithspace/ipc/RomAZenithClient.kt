@@ -240,9 +240,9 @@ object RomAZenithClient {
         while (true) {
             val res = when (getProfile()) {
                 0 -> R.string.status_initializing
-                1 -> R.string.profile_performance
-                2 -> R.string.profile_balanced
-                3 -> R.string.profile_eco
+                1 -> R.string.Profile_Performance
+                2 -> R.string.Profile_Balanced
+                3 -> R.string.Profile_ECO_mode
                 else -> R.string.status_unknown
             }
             emit(res)

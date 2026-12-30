@@ -415,7 +415,7 @@ internal fun SettingsGeneralPane(
                     title = stringResource(R.string.restart_service),
                     summary = stringResource(R.string.restart_service_desc),
                     onClick = {
-                        scope.launch(Dispatchers.IO) {
+                        coroutineScope.launch(Dispatchers.IO) {
                             val ok = RomAZenithClient.isAvailable() &&
                                 RomAZenithClient.setProfile(RomAZenithClient.getProfile())
                             withContext(Dispatchers.Main) {

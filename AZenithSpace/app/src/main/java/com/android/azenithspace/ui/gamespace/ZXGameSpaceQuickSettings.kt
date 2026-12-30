@@ -156,6 +156,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.azenithspace.ipc.RomAZenithClient
+import android.net.wifi.WifiManager
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
@@ -257,10 +262,11 @@ internal fun ZXGameSpaceQuickSettingsOverlay(
         }
     }
     val isDndOn = dndOverride ?: systemDndOn
+    val qsScope = rememberCoroutineScope()
     val setDndEnabled: (Boolean) -> Unit = { next ->
         dndOverride = next
         playGameSpaceToggleSfx(context, next)
-        scope.launch(Dispatchers.IO) {
+        qsScope.launch(Dispatchers.IO) {
             RomAZenithClient.setDnd(next)
             val current = readSystemDndOn()
             withContext(Dispatchers.Main) {
@@ -482,7 +488,10 @@ internal fun ZXGameSpaceQuickSettingsOverlay(
     val setWifiEnabled: (Boolean) -> Unit = { next ->
         wifiOverride = next
         @Suppress("DEPRECATION")
-        runCatching { wifiManager?.setWifiEnabled(next) }
+        runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wm?.setWifiEnabled(next)
+        }
     }
     val setBluetoothEnabled: (Boolean) -> Unit = { next ->
         btOverride = next

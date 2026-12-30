@@ -19,6 +19,10 @@ import androidx.compose.ui.unit.dp
 import com.android.azenithspace.ipc.RomAZenithClient
 
 class MainActivity : ComponentActivity() {
+    fun updateAppDarkTheme(isDark: Boolean) {
+        // Handled by Theme.kt window insets controller
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {

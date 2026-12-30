@@ -1056,9 +1056,7 @@ private fun BypassChargingSubPane(
         TweaksSubTabHeader(
             title = stringResource(R.string.bcharging),
             subtitle = stringResource(R.string.bcharging_desc),
-            onBackClick = onBackClick,
-            backFocusRequester = firstFocusRequester,
-            onBackPositioned = onFirstPositioned
+            onBackClick = onBackClick
         )
     }
 }

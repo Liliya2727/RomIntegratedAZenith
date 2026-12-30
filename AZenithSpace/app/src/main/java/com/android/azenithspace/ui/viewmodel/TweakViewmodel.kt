@@ -141,7 +141,7 @@ class TweakViewModel : ViewModel() {
             val rawMap = BackupManager.readBackup(context, uri)
                 ?: return@withContext ValidationResult(
                     false,
-                    context.getString(R.string.status_invalid_backup_file),
+                    context.getString(R.string.err_invalid_backup),
                     false,
                     false,
                     null,
