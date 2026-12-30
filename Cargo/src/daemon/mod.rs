@@ -31,6 +31,7 @@ pub(crate) mod perapp;
 pub(crate) mod procs;
 pub(crate) mod profiler;
 pub(crate) mod rbinder;
+pub(crate) mod screenrec;
 pub(crate) mod state;
 pub(crate) mod status;
 pub(crate) mod tools;

@@ -18,3 +18,7 @@ AZenithSpace/local.properties
 AZenithSpace/prebuilt/
 *.jks
 *.keystore
+
+# Embedded screenrec build outputs
+Cargo/screenrec/target/
+Cargo/screenrec/out/

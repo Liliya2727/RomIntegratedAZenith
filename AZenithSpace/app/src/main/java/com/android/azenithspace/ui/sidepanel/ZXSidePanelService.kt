@@ -3607,7 +3607,7 @@ class ZXSidePanelService : Service(), LifecycleOwner, ViewModelStoreOwner, Saved
         panelState.screenRecSavedFeedback = false
         serviceScope.launch(Dispatchers.IO) {
             try {
-                if (PropertyUtils.get("sys.azenith.state", "") != "running") {
+                if (!RomAZenithClient.isAvailable()) {
                     withContext(Dispatchers.Main) {
                         panelState.showToast(getString(R.string.sidepanel_toast_daemon_not_running), "warning")
                     }

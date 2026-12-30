@@ -101,6 +101,15 @@ fn main() {
 
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
 
+    println!("cargo:rustc-check-cfg=cfg(screenrec_embedded)");
+    let sr_so = manifest.join("screenrec/out/libazenith_screenrec_arm64.so");
+    let sr_dex = manifest.join("screenrec/out/azenith_screenrec.dex");
+    println!("cargo:rerun-if-changed={}", sr_so.display());
+    println!("cargo:rerun-if-changed={}", sr_dex.display());
+    if sr_so.is_file() && sr_dex.is_file() {
+        println!("cargo:rustc-cfg=screenrec_embedded");
+    }
+
     let config = manifest.join("..").join("Config.toml");
     println!("cargo:rerun-if-changed={}", config.display());
     println!("cargo:rerun-if-env-changed=AZENITH_SOC");

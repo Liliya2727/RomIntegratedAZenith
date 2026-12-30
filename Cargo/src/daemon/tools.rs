@@ -8,7 +8,7 @@ use std::ffi::c_char;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -697,116 +697,18 @@ pub(crate) fn take_screenshot() -> String {
 }
 
 // ---------------- Screen Recorder ----------------
-
-static SCREENREC_PID: AtomicI32 = AtomicI32::new(0);
-static SCREENREC_STATE: Mutex<String> = Mutex::new(String::new());
-
-fn set_screenrec_state(s: String) {
-    *SCREENREC_STATE.lock().unwrap_or_else(|e| e.into_inner()) = s;
-}
+// Delegated to `crate::daemon::screenrec` (embedded AZenith video + internal/mic audio).
 
 pub(crate) fn screen_record_state() -> String {
-    let s = SCREENREC_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if s.is_empty() {
-        "idle".to_string()
-    } else {
-        s
-    }
-}
-
-/// Parse safe `screenrecord` options string (`"bitrate=8000000 size=1280x720"`).
-pub(crate) fn parse_screenrec_args(opts: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    for token in opts.split_whitespace() {
-        if let Some(val) = token.strip_prefix("bitrate=") {
-            if let Ok(bps) = val.parse::<u32>() {
-                if (1_000_000..=50_000_000).contains(&bps) {
-                    args.push("--bit-rate".to_string());
-                    args.push(bps.to_string());
-                }
-            }
-        } else if let Some(val) = token.strip_prefix("size=") {
-            let mut parts = val.split('x');
-            if let (Some(w), Some(h), None) = (parts.next(), parts.next(), parts.next()) {
-                if let (Ok(wi), Ok(hi)) = (w.parse::<u32>(), h.parse::<u32>()) {
-                    if (320..=4096).contains(&wi) && (320..=4096).contains(&hi) {
-                        args.push("--size".to_string());
-                        args.push(format!("{wi}x{hi}"));
-                    }
-                }
-            }
-        } else if let Some(val) = token.strip_prefix("time=") {
-            if let Ok(sec) = val.parse::<u32>() {
-                if (1..=180).contains(&sec) {
-                    args.push("--time-limit".to_string());
-                    args.push(sec.to_string());
-                }
-            }
-        }
-    }
-    args
+    crate::daemon::screenrec::state()
 }
 
 pub(crate) fn start_screen_record(opts: &str) -> bool {
-    if SCREENREC_PID.load(Ordering::Acquire) > 0 {
-        return true;
-    }
-    let out_dir = "/sdcard/Movies";
-    let _ = fs::create_dir_all(out_dir);
-    let out_path = format!("{out_dir}/AZenith_{}.mp4", timestamp_slug());
-    let mut args = parse_screenrec_args(opts);
-    args.push(out_path.clone());
-
-    let child = Command::new("/system/bin/screenrecord")
-        .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-
-    match child {
-        Ok(mut child) => {
-            let pid = child.id() as i32;
-            let start_ms = now_epoch_ms();
-            SCREENREC_PID.store(pid, Ordering::Release);
-            set_screenrec_state(format!("recording {out_path} {start_ms}"));
-            info!(comp::DAEMON, "screenrecord started pid={pid} path={out_path}");
-
-            std::thread::spawn(move || {
-                let status = child.wait();
-                SCREENREC_PID.store(0, Ordering::Release);
-                let exists = fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false);
-                if exists {
-                    set_screenrec_state(format!("saved {out_path}"));
-                    info!(comp::DAEMON, "screenrecord saved: {out_path}");
-                } else {
-                    let msg = match status {
-                        Ok(s) => format!("exit {}", s.code().unwrap_or(-1)),
-                        Err(e) => e.to_string(),
-                    };
-                    set_screenrec_state(format!("error {msg}"));
-                    warn!(comp::DAEMON, "screenrecord failed: {msg}");
-                }
-            });
-            true
-        }
-        Err(e) => {
-            set_screenrec_state(format!("error {e}"));
-            warn!(comp::DAEMON, "screenrecord spawn failed: {e}");
-            false
-        }
-    }
+    crate::daemon::screenrec::start(opts)
 }
 
 pub(crate) fn stop_screen_record() -> bool {
-    let pid = SCREENREC_PID.load(Ordering::Acquire);
-    if pid <= 0 {
-        return false;
-    }
-    unsafe {
-        libc::kill(pid, libc::SIGINT);
-    }
-    info!(comp::DAEMON, "screenrecord SIGINT sent to pid={pid}");
-    true
+    crate::daemon::screenrec::stop()
 }
 
 // ---------------- Auto-grant AZenithSpace permissions ----------------
@@ -869,7 +771,7 @@ pub(crate) fn grant_space_permissions_async() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_gfxinfo_fps, parse_screenrec_args, parse_sf_latency_fps};
+    use super::{parse_gfxinfo_fps, parse_sf_latency_fps};
 
     #[test]
     fn parses_60fps_sf_latency() {
@@ -894,11 +796,5 @@ mod tests {
         s.push_str("---PROFILEDATA---\n");
         let fps = parse_gfxinfo_fps(&s);
         assert!((59..=61).contains(&fps), "expected ~60 fps, got {fps}");
-    }
-
-    #[test]
-    fn parses_screenrec_safe_opts() {
-        let args = parse_screenrec_args("bitrate=12000000 size=1920x1080 time=60 bad=;rm");
-        assert_eq!(args, vec!["--bit-rate", "12000000", "--size", "1920x1080", "--time-limit", "60"]);
     }
 }

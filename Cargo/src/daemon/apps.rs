@@ -14,7 +14,7 @@ use crate::common::log::{comp, debug, warn};
 
 /// Package names the scan must never put in the gamelist: the daemon and its
 /// companion UI are not games, and a profile applied to them is wasted work.
-const NEVER_GAME: [&str; 1] = ["zx.azenith"];
+const NEVER_GAME: [&str; 2] = ["zx.azenith", "com.android.azenithspace"];
 
 /// Every installed package categorised as a game, or `None` if `dumpsys`
 /// failed or produced no package blocks. Callers retry on the next boot rather

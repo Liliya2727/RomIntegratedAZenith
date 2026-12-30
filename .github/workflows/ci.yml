@@ -45,6 +45,33 @@ jobs:
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
 
+      - name: Build embedded screenrec assets (so + dex)
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ANDROID_JAR=$(ls -1 "$SDK_DIR"/platforms/android-*/android.jar | sort -V | tail -n 1)
+          D8_JAR=$(ls -1 "$SDK_DIR"/build-tools/*/lib/d8.jar | sort -V | tail -n 1)
+          echo "Using ANDROID_JAR=$ANDROID_JAR"
+          echo "Using D8_JAR=$D8_JAR"
+
+          mkdir -p Cargo/screenrec/out Cargo/screenrec/target/dex-build
+          (
+            cd Cargo/screenrec
+            CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android34-clang \
+              cargo build --release --target aarch64-linux-android
+          )
+          cp Cargo/screenrec/target/aarch64-linux-android/release/libazenith_screenrec.so \
+             Cargo/screenrec/out/libazenith_screenrec_arm64.so
+
+          javac --release 11 -cp "$ANDROID_JAR" -d Cargo/screenrec/target/dex-build \
+            Cargo/screenrec/java/zx/azenith/screenrec/ScreenRecMain.java
+          java -cp "$D8_JAR" com.android.tools.r8.D8 --min-api 26 \
+            --output Cargo/screenrec/target/dex-build \
+            Cargo/screenrec/target/dex-build/zx/azenith/screenrec/*.class
+          cp Cargo/screenrec/target/dex-build/classes.dex \
+             Cargo/screenrec/out/azenith_screenrec.dex
+          ls -lh Cargo/screenrec/out/
+
       - name: Build vendor.azenith-service (${{ matrix.soc }})
         run: ./build_binary.sh --soc "${{ matrix.soc }}" --output "dist/${{ matrix.soc }}/raw"
 
