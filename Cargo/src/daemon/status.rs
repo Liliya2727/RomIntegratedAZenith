@@ -1,49 +1,45 @@
-// ---------------- system status (screen, battery saver, zen, battery level & charging) ----------------
-// Adapted from BinderMonitor.cpp in encore, but with no shell forking at all.
-use std::ptr::null_mut;
+// ---------------- system status (screen, battery saver, zen, battery, refresh rate) ----------------
+// Pure rsbinder transport — zero libbinder_ndk FFI, zero shell forking.
 use std::sync::OnceLock;
 use std::{thread, time::Duration};
 
-use crate::daemon::codes::codes;
+use rsbinder::SIBinder;
+
 use crate::common::log::{comp, error, info, warn};
-use crate::daemon::ndk::{call, call_i32, class, n, service, P};
+use crate::daemon::codes::codes;
+use crate::daemon::rbinder;
 use crate::daemon::state::sys_update;
 
-// Binder query cycle interval for zen/saver/battery (pure transact, no fork).
-// 500ms = same as pollPowerSave() in encore. 4 transacts per cycle (8/sec),
-// each transact only tens of microseconds. Android has no push event for these
-// three values; see the note in watch_status().
 const STATUS_POLL: Duration = Duration::from_millis(500);
 const PROP_CAPACITY: i32 = 4; // BatteryManager.BATTERY_PROPERTY_CAPACITY
 const PROP_STATUS: i32 = 6;   // BatteryManager.BATTERY_PROPERTY_STATUS
+const RR_MODES_MAX: usize = 32;
+const SF_TX_SET_ACTIVE_CONFIG: u32 = 1035;
 
-static SVC_POWER: OnceLock<usize> = OnceLock::new();     // android.os.IPowerManager
-static SVC_NOTIFY: OnceLock<usize> = OnceLock::new();    // android.app.INotificationManager
-static SVC_BATPROP: OnceLock<usize> = OnceLock::new();   // android.os.IBatteryPropertiesRegistrar
-static DISPLAY_CB: OnceLock<usize> = OnceLock::new();    // IDisplayManagerCallback (kept alive)
+static SVC_POWER: OnceLock<Option<SIBinder>> = OnceLock::new();
+static SVC_NOTIFY: OnceLock<Option<SIBinder>> = OnceLock::new();
+static SVC_BATPROP: OnceLock<Option<SIBinder>> = OnceLock::new();
+static DISPLAY_CB: OnceLock<SIBinder> = OnceLock::new();
 
-// IPowerManager.isInteractive -> screen on/off. Called from the display callback & at startup.
 fn refresh_screen(why: &str) {
-    let Some(&p) = SVC_POWER.get() else { return };
-    match call_i32(p as P, codes().is_interactive) {
+    let Some(Some(binder)) = SVC_POWER.get() else { return };
+    match rbinder::call_i32("power", binder, codes().is_interactive) {
         Some(v) => sys_update(why, |s| s.screen = if v != 0 { "on" } else { "off" }),
         None => warn!(comp::STATUS, "isInteractive failed ({why})"),
     }
 }
 
-// IPowerManager.isPowerSaveMode -> battery saver on/off
 fn refresh_saver(why: &str) {
-    let Some(&p) = SVC_POWER.get() else { return };
-    match call_i32(p as P, codes().is_saver) {
+    let Some(Some(binder)) = SVC_POWER.get() else { return };
+    match rbinder::call_i32("power", binder, codes().is_saver) {
         Some(v) => sys_update(why, |s| s.saver = if v != 0 { "on" } else { "off" }),
         None => warn!(comp::STATUS, "isPowerSaveMode failed ({why})"),
     }
 }
 
-// INotificationManager.getZenMode -> 0=off, 1=priority, 2=none, 3=alarms
 fn refresh_zen(why: &str) {
-    let Some(&p) = SVC_NOTIFY.get() else { return };
-    match call_i32(p as P, codes().get_zen) {
+    let Some(Some(binder)) = SVC_NOTIFY.get() else { return };
+    match rbinder::call_i32("notification", binder, codes().get_zen) {
         Some(v) => sys_update(why, |s| s.zen = match v {
             0 => "off", 1 => "priority", 2 => "none", 3 => "alarms", _ => "unknown",
         }),
@@ -51,58 +47,76 @@ fn refresh_zen(why: &str) {
     }
 }
 
-/// Look a service up with more patience than [`service`] has (1s).
-///
-/// The first-boot game scan runs from `initialize`, which happens early enough
-/// that a service it does not depend on can still be starting; giving up on the
-/// first second would silently leave the gamelist empty until the next boot.
-pub(crate) fn service_retry(name: &std::ffi::CStr, desc: &std::ffi::CStr) -> P {
-    crate::daemon::ndk::service_try(name, desc, 50)
+// BatteryPropertiesRegistrar.getProperty(id) word layout after transact() strips
+// the exception header:
+//   [result][presence][lo][hi][string8 len]   API 35+
+//   [result][presence][lo][hi]                API 29-34
+fn parse_bat_words(w: &[i32]) -> Option<i64> {
+    if w.first().copied() != Some(0) {
+        return None;
+    }
+    let (lo, hi) = if w.get(1).copied() == Some(1) {
+        (*w.get(2)?, w.get(3).copied().unwrap_or(0))
+    } else {
+        (*w.get(1)?, w.get(2).copied().unwrap_or(0))
+    };
+    let v = ((hi as i64) << 32) | (lo as u32 as i64);
+    if v == i64::MIN { None } else { Some(v) }
 }
 
-// BatteryPropertiesRegistrar.getProperty(id).// Reply after call() strips the status header: result(int32) + [presence(int32)] + int64 + string8.
-// Newer AIDL writes presence before the parcelable out, older AIDL does not -> try both.
 fn bat_prop(id: i32) -> Option<i32> {
-    let b = *SVC_BATPROP.get()? as P;
-    let o = call(b, codes().bat_prop, |i| unsafe {
-        (n().AParcel_writeInt32)(i, id);
+    let binder = SVC_BATPROP.get()?.as_ref()?;
+    let mut reply = rbinder::transact("batteryproperties", binder, codes().bat_prop, |p| {
+        let _ = p.write_i32(id);
     })?;
-    let nd = n();
-    let mut w = [0i32; 5];
-    let ok = unsafe { (0..5).all(|k| (nd.AParcel_readInt32)(o, &mut w[k]) == 0) };
-    unsafe { (nd.AParcel_delete)(o); }
-    if !ok || w[0] != 0 { return None; } // w[0] = getProperty result, 0 = OK
-    // [1]=presence [2]=lo [3]=hi [4]=string8 length (-1 = null)
-    if w[1] == 1 && w[3] == 0 { return Some(w[2]); }
-    // old layout without presence: [1]=lo [2]=hi [3]=string8 length
-    if w[2] == 0 { return Some(w[1]); }
-    None
+    let mut w = Vec::new();
+    while w.len() < 8 {
+        match reply.read_i32() {
+            Ok(v) => w.push(v),
+            Err(_) => break,
+        }
+    }
+    i32::try_from(parse_bat_words(&w)?).ok()
 }
 
-// getProperty(BATTERY_PROPERTY_CAPACITY) -> 0..100
+fn battery_level_sysfs() -> Option<i32> {
+    std::fs::read_to_string("/sys/class/power_supply/battery/capacity")
+        .ok()?
+        .trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|v| (0..=100).contains(v))
+}
+
+fn battery_charging_sysfs() -> Option<&'static str> {
+    match std::fs::read_to_string("/sys/class/power_supply/battery/status")
+        .ok()?
+        .trim()
+    {
+        "Charging" | "Full" => Some("charging"),
+        "Discharging" | "Not charging" => Some("discharging"),
+        _ => None,
+    }
+}
+
 fn battery_level() -> Option<i32> {
     bat_prop(PROP_CAPACITY).filter(|v| (0..=100).contains(v))
 }
 
-// getProperty(BATTERY_PROPERTY_STATUS) -> BatteryManager.BATTERY_STATUS_*
-// 2=CHARGING, 5=FULL -> "charging"; 3=DISCHARGING, 4=NOT_CHARGING -> "discharging".
-// IMPORTANT NOTE: do not use IBatteryStats.isCharging() for this. It is not a plug
-// state, but BatteryStatsImpl's ACTION_CHARGING broadcast heuristic
-// (setChargingLocked: only true if the level ROSE or >=90%) -> returns false even when
-// the charger is plugged in. Proven live: "service call batterystats 17" = 0 while
-// sysfs status=Charging / dumpsys status:2, whereas getProperty(6) = 2 (CHARGING).
 fn battery_charging() -> Option<&'static str> {
     match bat_prop(PROP_STATUS)? {
         2 | 5 => Some("charging"),
         3 | 4 => Some("discharging"),
-        _ => None, // 0/1 = unknown, keep the old value
+        _ => None,
     }
 }
 
 fn refresh_battery(why: &str) {
-    let lvl = battery_level();
-    let chg = battery_charging();
-    if lvl.is_none() && chg.is_none() { return; } // service missing, do not overwrite with unknown
+    let lvl = battery_level().or_else(battery_level_sysfs);
+    let chg = battery_charging().or_else(battery_charging_sysfs);
+    if lvl.is_none() && chg.is_none() {
+        return;
+    }
     sys_update(why, |s| {
         if let Some(l) = lvl { s.level = l; }
         if let Some(c) = chg { s.charge = c; }
@@ -110,30 +124,34 @@ fn refresh_battery(why: &str) {
 }
 
 // ---------------- binder callbacks ----------------
-// IDisplayManagerCallback.onDisplayEvent: oneway, packet contents do not matter (displayId, event).
-// It is just a "display changed" marker -> re-query isInteractive over binder.
-unsafe extern "C" fn on_display(_b: P, _code: u32, _inp: P, _o: P) -> i32 {
-    refresh_screen("display event");
-    0
+struct DisplayCallbackStub;
+
+impl rsbinder::Remotable for DisplayCallbackStub {
+    fn descriptor() -> &'static str {
+        "android.hardware.display.IDisplayManagerCallback"
+    }
+
+    fn on_transact(
+        &self,
+        _code: rsbinder::TransactionCode,
+        _reader: &mut rsbinder::Parcel,
+        _reply: &mut rsbinder::Parcel,
+    ) -> rsbinder::Result<()> {
+        refresh_screen("display event");
+        Ok(())
+    }
+
+    fn on_dump(&self, _writer: &mut dyn std::io::Write, _args: &[String]) -> rsbinder::Result<()> {
+        Ok(())
+    }
 }
 
-// Status query cycle: battery saver, zen_mode, battery — all pure binder
-// transacts (2-4 calls per cycle), with no process forking whatsoever.
-// Why not events: IContentService.registerContentObserver calls
-// ActivityManagerInternal.checkContentProviderAccess(), which REQUIRES a ProcessRecord
-// for the caller PID (mPidsSelfLocked). A forked native process (this root daemon /
-// app_process) never has a ProcessRecord — only Zygote apps do — so the server rejects
-// it with EX_SECURITY 'Failed to find PID' (verified live on Android 16).
-// IPowerManager & INotificationManager themselves have no register-listener method at
-// all for power-save / zen, so this light binder polling is the only way to get these
-// three values. (encore does the same — pollPowerSave() every 500ms — we do a full
-// cycle of 4 values/500ms.)
 fn watch_status() {
     thread::spawn(|| loop {
         refresh_saver("status cycle");
         refresh_zen("status cycle");
         refresh_battery("status cycle");
-        crate::daemon::profiler::tick(); // drops performance when the screen-off grace period expires
+        crate::daemon::profiler::tick();
         thread::sleep(STATUS_POLL);
     });
 }
@@ -141,44 +159,257 @@ fn watch_status() {
 pub(crate) fn init_status() {
     let c = codes();
 
-    let power = service(c"power", c"android.os.IPowerManager");
-    if power.is_null() { warn!(comp::STATUS, "power service missing, screen/battery saver not monitored"); }
-    else { let _ = SVC_POWER.set(power as usize); }
+    let power = rbinder::service("power");
+    if power.is_none() { warn!(comp::STATUS, "power service missing, screen/battery saver not monitored"); }
+    let _ = SVC_POWER.set(power);
 
-    let notif = service(c"notification", c"android.app.INotificationManager");
-    if notif.is_null() { warn!(comp::STATUS, "notification service missing, zen_mode not monitored"); }
-    else { let _ = SVC_NOTIFY.set(notif as usize); }
+    let notif = rbinder::service("notification");
+    if notif.is_none() { warn!(comp::STATUS, "notification service missing, zen_mode not monitored"); }
+    let _ = SVC_NOTIFY.set(notif);
 
-    // optional: if missing, the battery field stays "unknown"
-    let batp = service_retry(c"batteryproperties", c"android.os.IBatteryPropertiesRegistrar");
-    if batp.is_null() { warn!(comp::STATUS, "batteryproperties missing, battery level & charging not monitored"); }
-    else { let _ = SVC_BATPROP.set(batp as usize); }
+    let batp = rbinder::service("batteryproperties");
+    if batp.is_none() { warn!(comp::STATUS, "batteryproperties missing, using sysfs fallback"); }
+    let _ = SVC_BATPROP.set(batp);
 
-    // ---------------- status listener setup ----------------
-    // Note: a ContentObserver for settings/global (zen_mode, low_power) cannot be used
-    // from a native process: registerContentObserver goes through
-    // checkContentProviderAccess(), which requires a ProcessRecord for the caller PID.
-    // zen/saver values are read via binder queries in watch_status().
-
-    // display: screen on/off events (callback -> re-query isInteractive)
-    let disp = service(c"display", c"android.hardware.display.IDisplayManager");
-    if disp.is_null() { warn!(comp::STATUS, "display service missing, screen not monitored"); }
-    else {
-        let cb = unsafe { (n().AIBinder_new)(class(c"android.hardware.display.IDisplayManagerCallback", on_display), null_mut()) };
-        if cb.is_null() { error!(comp::STATUS, "failed to create IDisplayManagerCallback"); }
-        else if let Some(r) = call(disp, c.disp_reg, |i| unsafe { (n().AParcel_writeStrongBinder)(i, cb); }) {
-            unsafe { (n().AParcel_delete)(r); }
-            let _ = DISPLAY_CB.set(cb as usize);
-            info!(comp::STATUS, "IDisplayManagerCallback registered with display");
-        } else {
-            error!(comp::STATUS, "display registerCallback denied, screen not monitored");
+    match rbinder::service("display") {
+        Some(disp) => {
+            let binder = rsbinder::Binder::new(DisplayCallbackStub);
+            let sibinder = rsbinder::Interface::as_binder(&binder);
+            let ok = rbinder::transact("display", &disp, c.disp_reg, |p| {
+                let _ = p.write(&sibinder);
+            })
+            .is_some();
+            if ok {
+                let _ = DISPLAY_CB.set(sibinder);
+                info!(comp::STATUS, "IDisplayManagerCallback registered with display");
+            } else {
+                error!(comp::STATUS, "display registerCallback denied, screen not monitored");
+            }
         }
+        None => warn!(comp::STATUS, "display service missing, screen not monitored"),
     }
 
-    // initial values, then start the status query cycle
     refresh_screen("startup");
     refresh_saver("startup");
     refresh_zen("startup");
     refresh_battery("startup");
     watch_status();
+}
+
+// ---------------- direct binder refresh rate (SurfaceFlinger 1035) ----------------
+
+fn parse_sf_resolution(span: &str) -> Option<(u32, u32)> {
+    if let Some(pos) = span.find("resolution=") {
+        let rest = &span[pos + "resolution=".len()..];
+        let token = rest
+            .split(|c: char| c.is_whitespace() || c == ',' || c == '}')
+            .next()?;
+        let (w_s, h_s) = token.split_once('x').or_else(|| token.split_once('X'))?;
+        let (w, h) = (w_s.parse::<u32>().ok()?, h_s.parse::<u32>().ok()?);
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    let w_pos = span.find("width=")?;
+    let h_pos = span.find("height=")?;
+    let w_tok = span[w_pos + "width=".len()..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?;
+    let h_tok = span[h_pos + "height=".len()..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?;
+    let (w, h) = (w_tok.parse::<u32>().ok()?, h_tok.parse::<u32>().ok()?);
+    if w > 0 && h > 0 { Some((w, h)) } else { None }
+}
+
+fn parse_active_mode_id(line: &str) -> Option<i32> {
+    for pat in ["activeConfig=", "activeModeId=", "activeMode="] {
+        if let Some(pos) = line.find(pat) {
+            let rest = line[pos + pat.len()..].trim_start();
+            let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+            if !digits.is_empty() {
+                if let Ok(id) = digits.parse::<i32>() {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses `(mode_id, hz)` pairs from a `SurfaceFlinger` dump, filtering
+/// multi-resolution panels to the active display resolution.
+pub(crate) fn parse_sf_rr_modes(sf_out: &str) -> Vec<(i32, i32)> {
+    let mut raw: Vec<(i32, i32, Option<(u32, u32)>)> = Vec::new();
+    let mut active_res: Option<(u32, u32)> = None;
+    let mut active_id: Option<i32> = None;
+
+    for line in sf_out.lines() {
+        if active_id.is_none() {
+            active_id = parse_active_mode_id(line);
+        }
+        let line_lower = line.to_ascii_lowercase();
+        let is_active_line = line_lower.contains("activemode") || line_lower.contains("active mode");
+
+        let mut search_from = line;
+        while let Some(pos) = search_from.find("id=") {
+            if pos > 0 && search_from.as_bytes()[pos - 1].is_ascii_alphanumeric() {
+                search_from = &search_from[pos + 3..];
+                continue;
+            }
+            let after_id = &search_from[pos + 3..];
+            let Some(id_end) = after_id.find(',') else {
+                search_from = &search_from[pos + 3..];
+                continue;
+            };
+            let Ok(id) = after_id[..id_end].parse::<i32>() else {
+                search_from = &after_id[id_end..];
+                continue;
+            };
+            let span_end = after_id[id_end..]
+                .find('}')
+                .map(|e| id_end + e)
+                .unwrap_or(after_id.len());
+            let span = &after_id[id_end..span_end];
+
+            let res = parse_sf_resolution(span);
+            if is_active_line && active_res.is_none() && res.is_some() {
+                active_res = res;
+            }
+
+            let mut hz: Option<i32> = None;
+            for pat in ["vsyncRate=", "refreshRate=", "Hz="] {
+                if let Some(vp) = span.find(pat) {
+                    if let Some(first) = span[vp + pat.len()..].split_whitespace().next() {
+                        if let Ok(h) = first.parse::<f32>() {
+                            if h > 0.0 {
+                                hz = Some(h as i32);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(hz) = hz {
+                raw.push((id, hz, res));
+            }
+            search_from = &after_id[span_end..];
+        }
+    }
+
+    let target_res = active_res
+        .or_else(|| {
+            active_id.and_then(|aid| {
+                raw.iter()
+                    .find(|&&(id, _, _)| id == aid)
+                    .and_then(|&(_, _, res)| res)
+            })
+        })
+        .or_else(|| raw.iter().find_map(|&(_, _, res)| res));
+
+    let has_matching_res = target_res
+        .map(|tr| raw.iter().any(|&(_, _, res)| res == Some(tr)))
+        .unwrap_or(false);
+
+    let mut modes: Vec<(i32, i32)> = Vec::new();
+    for &(id, hz, res) in &raw {
+        if has_matching_res && res != target_res {
+            continue;
+        }
+        if !modes.iter().any(|&(_, existing)| existing == hz) && modes.len() < RR_MODES_MAX {
+            modes.push((id, hz));
+        }
+    }
+
+    if modes.is_empty() {
+        for line in sf_out.lines() {
+            for pat in ["vsyncRate=", "refreshRate="] {
+                if let Some(pos) = line.find(pat) {
+                    if let Some(first) = line[pos + pat.len()..].split_whitespace().next() {
+                        if let Ok(hz_f) = first.parse::<f32>() {
+                            let hz = hz_f as i32;
+                            if hz > 0
+                                && !modes.iter().any(|&(_, existing)| existing == hz)
+                                && modes.len() < RR_MODES_MAX
+                            {
+                                modes.push((modes.len() as i32, hz));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    modes.sort_by_key(|&(_, hz)| hz);
+    modes
+}
+
+/// Select the SurfaceFlinger mode ID for `target_fps` (exact match, else ±2 Hz).
+pub(crate) fn select_rr_mode_id(modes: &[(i32, i32)], target_fps: i32) -> Option<i32> {
+    let mut fallback: Option<(i32, i32)> = None;
+    for &(id, hz) in modes {
+        if hz == target_fps {
+            return Some(id);
+        }
+        let diff = (hz - target_fps).abs();
+        if diff <= 2 && fallback.map_or(true, |(_, best)| diff < best) {
+            fallback = Some((id, diff));
+        }
+    }
+    fallback.map(|(id, _)| id)
+}
+
+/// Switch the active display refresh rate directly via SurfaceFlinger binder
+/// transaction `1035` (`setActiveConfig`), filtered by the active resolution.
+pub(crate) fn set_refresh_rate(target_fps: i32) -> bool {
+    if target_fps <= 0 {
+        return false;
+    }
+    let Some(sf_out) = rbinder::dump_service("SurfaceFlinger", &[]) else {
+        return false;
+    };
+    let modes = parse_sf_rr_modes(&sf_out);
+    let Some(target_id) = select_rr_mode_id(&modes, target_fps) else {
+        warn!(comp::STATUS, "set_refresh_rate: no matching mode for {target_fps}Hz (modes={modes:?})");
+        return false;
+    };
+    let Some(sf) = rbinder::service_try("SurfaceFlinger", 5) else {
+        return false;
+    };
+    let ok = rbinder::transact("SurfaceFlinger", &sf, SF_TX_SET_ACTIVE_CONFIG, |p| {
+        let _ = p.write_i32(target_id);
+    })
+    .is_some();
+    if ok {
+        info!(comp::STATUS, "set_refresh_rate: applied {target_fps}Hz via direct binder (SF id={target_id})");
+    }
+    ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bat_words_new_and_old_layouts() {
+        assert_eq!(parse_bat_words(&[0, 1, 87, 0, -1]), Some(87));
+        assert_eq!(parse_bat_words(&[0, 1, 42, 0]), Some(42));
+        assert_eq!(parse_bat_words(&[0, 1, 0, i32::MIN, -1]), None);
+        assert_eq!(parse_bat_words(&[1, 1, 87, 0]), None);
+    }
+
+    #[test]
+    fn filters_multi_resolution_modes_to_active_resolution() {
+        let sample = "\
+            activeMode={id=0, hwcId=0, resolution=1440x3136, vsyncRate=120.00 Hz, dpi=510}\n\
+            {id=0, hwcId=0, resolution=1440x3136, vsyncRate=120.00 Hz, dpi=510}\n\
+            {id=1, hwcId=1, resolution=1080x2352, vsyncRate=60.00 Hz, dpi=382}\n\
+            {id=3, hwcId=3, resolution=1440x3136, vsyncRate=60.00 Hz, dpi=510}\n\
+            {id=5, hwcId=5, resolution=1440x3136, vsyncRate=90.00 Hz, dpi=510}\n";
+        let modes = parse_sf_rr_modes(sample);
+        assert_eq!(modes, vec![(3, 60), (5, 90), (0, 120)]);
+        assert_eq!(select_rr_mode_id(&modes, 90), Some(5));
+        assert_eq!(select_rr_mode_id(&modes, 120), Some(0));
+    }
 }

@@ -1,59 +1,50 @@
 // ---------------- focused task poll (IActivityTaskManager.getFocusedRootTaskInfo) ----------------
-//
-// IProcessObserver only reports a process when its own foreground flag flips.
-// A partial home gesture or missed oneway callback can leave our tracked
-// foreground app stale. The focused root task is the authority on what is
-// actually on screen, so we poll it lightly (1s, screen-on only) and scan the
-// UTF-16 strings in the `RootTaskInfo` reply parcel to recover focus.
+// Pure rsbinder transport — zero libbinder_ndk FFI.
 
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rsbinder::SIBinder;
+
 use crate::common::log::{comp, debug, info};
 use crate::daemon::codes::codes;
-use crate::daemon::ndk::{call, parcel_words, service_try, P};
 use crate::daemon::procs;
+use crate::daemon::rbinder;
 use crate::daemon::state;
 
 const POLL: Duration = Duration::from_millis(1000);
-/// /proc is only scanned when the process table does not know a candidate, and
-/// at most this often.
 const SCAN_EVERY: Duration = Duration::from_secs(5);
 
-static SVC_TASK: OnceLock<usize> = OnceLock::new();
+static SVC_TASK: OnceLock<Option<SIBinder>> = OnceLock::new();
 
 fn focused_task_bytes() -> Option<Vec<u8>> {
     let code = codes().focused_task;
     if code == 0 {
         return None;
     }
-    let b = *SVC_TASK.get()? as P;
-    if b.is_null() {
-        return None;
-    }
-    let reply = call(b, code, |_| {})?;
-    parcel_words(reply)
+    let binder = SVC_TASK.get()?.as_ref()?;
+    let mut reply = rbinder::transact("activity_task", binder, code, |_| {})?;
+    rbinder::parcel_words(&mut reply)
 }
 
 fn init_service() -> bool {
-    if let Some(&p) = SVC_TASK.get() {
-        return p != 0;
+    if let Some(svc) = SVC_TASK.get() {
+        return svc.is_some();
     }
     let c = codes();
     if c.focused_task == 0 {
         info!(comp::OBSERVER, "focused task poll disabled (transaction code not found)");
-        let _ = SVC_TASK.set(0);
+        let _ = SVC_TASK.set(None);
         return false;
     }
-    let task = service_try(c"activity_task", c"android.app.IActivityTaskManager", 30);
-    if task.is_null() {
+    let task = rbinder::service_try("activity_task", 30);
+    if task.is_none() {
         info!(comp::OBSERVER, "focused task poll disabled (activity_task service missing)");
-        let _ = SVC_TASK.set(0);
-        return false;
     }
-    let _ = SVC_TASK.set(task as usize);
-    true
+    let acquired = task.is_some();
+    let _ = SVC_TASK.set(task);
+    acquired
 }
 
 /// Extract UTF-16 package names from a raw `RootTaskInfo` parcel payload.
@@ -113,8 +104,6 @@ pub(crate) fn start() {
         let mut last_scan: Option<Instant> = None;
         loop {
             thread::sleep(POLL);
-            // With the screen off the focused task can be the launcher behind
-            // the keyguard; keep the last active app undisturbed.
             if state::screen() == "off" {
                 continue;
             }

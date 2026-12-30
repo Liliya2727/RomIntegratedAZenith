@@ -63,30 +63,16 @@ impl IAZenithService for AZenithService {
     }
 }
 
-/// Registers the service and starts rsbinder's thread pool. Called after the
-/// daemon's own libbinder_ndk pool is up: the two use separate binder fds and
-/// separate thread pools, so rsbinder needs its own or incoming transactions to
-/// this service are never dispatched.
-///
-/// init_default() must come first — both add_service and start_thread_pool route
-/// through ProcessState::self(), which aborts with "ProcessState is not
-/// initialized!" otherwise. Only start_thread_pool, not join_thread_pool: the
-/// calling thread must stay free because main() joins the libbinder_ndk pool last.
+/// Registers `vendor.azenith.IAZenithService/default` on the shared rsbinder
+/// transport.
 pub(crate) fn start_binder_server() {
-    // Match AOSP libbinder: always prefer `/dev/binder` (symlink to
-    // `/dev/binderfs/binder` on modern kernels, and the real char device
-    // hosting `servicemanager` on 4.14 kernels where binderfs is separate).
-    let res = if std::path::Path::new("/dev/binder").exists() {
-        rsbinder::ProcessState::init("/dev/binder", rsbinder::DEFAULT_MAX_BINDER_THREADS)
-    } else {
-        rsbinder::ProcessState::init_default()
-    };
-    res.expect("Failed to initialize binder ProcessState");
-
+    if !crate::daemon::rbinder::init() {
+        error!(comp::DAEMON, "aidl: rsbinder transport unavailable");
+        return;
+    }
     let binder = BnAZenithService::new_binder(AZenithService);
     match hub::add_service(SERVICE_NAME, binder.as_binder()) {
         Ok(()) => info!(comp::DAEMON, "aidl: service registered as {SERVICE_NAME}"),
         Err(e) => error!(comp::DAEMON, "aidl: add_service failed: {e}"),
     }
-    rsbinder::ProcessState::start_thread_pool();
 }

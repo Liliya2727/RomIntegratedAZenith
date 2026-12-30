@@ -47,6 +47,7 @@ pub(crate) fn level_name() -> &'static str {
 pub(crate) mod comp {
     // daemon: the binder engine itself.
     pub(crate) const DAEMON: &str = "daemon";
+    #[allow(dead_code)]
     pub(crate) const NDK: &str = "daemon.ndk";
     pub(crate) const CODES: &str = "daemon.codes";
     pub(crate) const STATUS: &str = "daemon.status";

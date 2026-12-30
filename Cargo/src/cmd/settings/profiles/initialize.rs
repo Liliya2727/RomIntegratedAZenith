@@ -9,27 +9,10 @@ use std::process::Command;
 /// `1022` saturation), returning `true` on success so callers can fall back to
 /// `service call` when binder isn't ready yet.
 fn sf_binder_transact(code: u32, fill: impl FnOnce(&mut rsbinder::Parcel)) -> bool {
-    if !rsbinder::ProcessState::is_initialized() {
-        let init = if std::path::Path::new("/dev/binder").exists() {
-            rsbinder::ProcessState::init("/dev/binder", rsbinder::DEFAULT_MAX_BINDER_THREADS)
-        } else {
-            rsbinder::ProcessState::init_default()
-        };
-        if init.is_err() {
-            return false;
-        }
-    }
-    let Some(binder) = rsbinder::hub::check_service("SurfaceFlinger") else {
+    let Some(sf) = crate::daemon::rbinder::service_try("SurfaceFlinger", 5) else {
         return false;
     };
-    let Some(proxy) = binder.as_proxy() else {
-        return false;
-    };
-    let Ok(mut data) = proxy.prepare_transact(true) else {
-        return false;
-    };
-    fill(&mut data);
-    matches!(proxy.submit_transact(code, &data, 0), Ok(Some(_)))
+    crate::daemon::rbinder::transact("SurfaceFlinger", &sf, code, fill).is_some()
 }
 
 pub fn initialize() {

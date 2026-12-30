@@ -102,9 +102,16 @@ pub(crate) fn disable_dnd() {
     }
 }
 
-/// Ask the module's refresh-rate receiver to switch the display to `rate` fps.
+/// Switch display refresh rate to `rate` fps: tries direct SurfaceFlinger
+/// binder transaction `1035` first (filtered by active resolution, zero fork),
+/// falling back to `am broadcast` only if binder is unavailable.
 pub(crate) fn setrefreshrates(rate: &str) {
     let target_fps = rate.parse::<i32>().unwrap_or(60);
+
+    if crate::daemon::status::set_refresh_rate(target_fps) {
+        log_info(comp::UTILITY_REFRESH, &format!("applied fps={} via binder", target_fps));
+        return;
+    }
 
     let status = shell::system(comp::UTILITY_SHELL, &format!(
         "am broadcast -a zx.azenith.SET_FPS -n zx.azenith/.RefreshRateReceiver --ei fps {}",
