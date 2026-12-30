@@ -310,38 +310,47 @@ pub(crate) fn start_fps_record(pkg: &str) -> bool {
         let _ = fs::create_dir_all(dir);
         let csv_path = format!("{dir}/{csv_name}");
         let json_path = format!("{dir}/{slug}.json");
+        let start_epoch_sec = now_epoch_ms() / 1000;
+        let started_at = Instant::now();
+        let profile = fs::read_to_string(format!("{}/current_profile", crate::common::paths::API_DIR))
+            .map(|s| s.trim().to_string())
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "1".to_string());
         let mut samples: Vec<(u64, i32)> = Vec::with_capacity(600);
         while FPS_REC_ACTIVE.load(Ordering::Acquire) {
             let fps = live_fps();
             if fps > 0 {
-                samples.push((now_epoch_ms(), fps));
+                let elapsed_sec = started_at.elapsed().as_secs();
+                samples.push((elapsed_sec, fps));
             }
             std::thread::sleep(Duration::from_secs(1));
         }
+        let duration_sec = started_at.elapsed().as_secs().max(samples.len() as u64);
         if samples.len() < 5 {
             set_fps_rec_state("too_short".to_string());
             return;
         }
-        let mut csv = String::from("timestamp_ms,fps\n");
+        let mut csv = String::from("t,fps\n");
         let mut fps_vals: Vec<i32> = Vec::with_capacity(samples.len());
-        for &(ts, fps) in &samples {
-            csv.push_str(&format!("{ts},{fps}\n"));
+        for &(t, fps) in &samples {
+            csv.push_str(&format!("{t},{fps}\n"));
             fps_vals.push(fps);
         }
         let _ = fs::write(&csv_path, csv);
         fps_vals.sort_unstable();
         let sum: i64 = fps_vals.iter().map(|&v| v as i64).sum();
-        let avg = sum as f64 / fps_vals.len() as f64;
+        let avg = (sum as f64 / fps_vals.len() as f64).round() as i32;
         let min = *fps_vals.first().unwrap_or(&0);
         let max = *fps_vals.last().unwrap_or(&0);
-        let low1 = fps_vals[(fps_vals.len() / 100).min(fps_vals.len() - 1)];
+        let low1 = fps_vals[(fps_vals.len() / 100).min(fps_vals.len() - 1)] as f64;
+        let low01 = fps_vals[(fps_vals.len() / 1000).min(fps_vals.len() - 1)] as f64;
         let json = format!(
-            "{{\"package\":\"{clean_pkg}\",\"samples\":{},\"avg_fps\":{avg:.1},\"min_fps\":{min},\"max_fps\":{max},\"low_1pct\":{low1},\"incomplete\":false}}\n",
-            fps_vals.len()
+            "{{\"version\":1,\"pkg\":\"{clean_pkg}\",\"profile\":\"{profile}\",\"start\":{start_epoch_sec},\"duration\":{duration_sec},\"stop_reason\":\"manual\",\"incomplete\":false,\"fps\":{{\"avg\":{avg},\"min\":{min},\"max\":{max},\"low1\":{low1:.1},\"low01\":{low01:.1}}}}}\n"
         );
         let _ = fs::write(&json_path, json);
         set_fps_rec_state(format!("saved {csv_name}"));
-        info!(comp::DAEMON, "fps record saved: {csv_path} (avg={avg:.1}, samples={})", fps_vals.len());
+        info!(comp::DAEMON, "fps record saved: {csv_path} (avg={avg}, samples={})", fps_vals.len());
     });
     true
 }

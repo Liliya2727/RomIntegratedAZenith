@@ -71,6 +71,7 @@ import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Widgets
@@ -125,6 +126,7 @@ import com.android.azenithspace.ui.sidepanel.ZXSidePanelService
 import com.android.azenithspace.ui.sidepanel.loadScreenRecAudioMode
 import com.android.azenithspace.ui.sidepanel.snapSidePanelLength
 import com.android.azenithspace.ui.util.AudioUtil
+import com.android.azenithspace.ui.util.FpsTelemetryRepo
 import com.android.azenithspace.ui.util.KEY_SIDEPANEL_BANNER_IMAGE
 import com.android.azenithspace.ui.util.getSidepanelBannerImage
 
@@ -133,6 +135,7 @@ private enum class SidepanelSubTab {
     WidgetsAndBanner,
     ScreenRecorder,
     LiveMonitor,
+    FpsTelemetry,
     ColorSchemeApps,
     CrosshairApps,
     TouchMacros
@@ -248,8 +251,13 @@ internal fun SettingsSidepanelPane(
     var enabledColorCount by remember { mutableIntStateOf(ZXSidePanelConfigStore.loadEnabledPerAppColorSchemes(context, prefs).size) }
     var enabledCrosshairCount by remember { mutableIntStateOf(ZXSidePanelConfigStore.loadEnabledPerAppCrosshairs(context, prefs).size) }
     var touchMacroCount by remember { mutableIntStateOf(ZXSidePanelConfigStore.loadTouchMacros(context).size) }
+    var fpsTelemetryCount by remember { mutableIntStateOf(0) }
     var activeWidgetCount by remember { mutableIntStateOf(ZXSidePanelConfigStore.loadWidgetLayout(prefs).first.size) }
     var hasCustomSidepanelBanner by remember { mutableStateOf(context.getSidepanelBannerImage() != null) }
+
+    LaunchedEffect(Unit) {
+        fpsTelemetryCount = FpsTelemetryRepo.loadAllSessions(context).size
+    }
 
     DisposableEffect(prefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
@@ -391,10 +399,12 @@ internal fun SettingsSidepanelPane(
                         enabledColorCount = enabledColorCount,
                         enabledCrosshairCount = enabledCrosshairCount,
                         touchMacroCount = touchMacroCount,
+                        fpsTelemetryCount = fpsTelemetryCount,
                         activeWidgetCount = activeWidgetCount,
                         hasCustomSidepanelBanner = hasCustomSidepanelBanner,
                         onOpenWidgetsAndBanner = { currentSubTab = SidepanelSubTab.WidgetsAndBanner },
                         onOpenLiveMonitor = { currentSubTab = SidepanelSubTab.LiveMonitor },
+                        onOpenFpsTelemetry = { currentSubTab = SidepanelSubTab.FpsTelemetry },
                         onOpenColorSchemeApps = { currentSubTab = SidepanelSubTab.ColorSchemeApps },
                         onOpenCrosshairApps = { currentSubTab = SidepanelSubTab.CrosshairApps },
                         onOpenTouchMacros = { currentSubTab = SidepanelSubTab.TouchMacros }
@@ -464,6 +474,18 @@ internal fun SettingsSidepanelPane(
                     )
                 }
 
+                SidepanelSubTab.FpsTelemetry -> {
+                    FpsTelemetrySubPane(
+                        firstFocusRequester = subTabFirstRequesters.getValue(SidepanelSubTab.FpsTelemetry),
+                        onFirstPositioned = { subTabFirstAttached[SidepanelSubTab.FpsTelemetry] = true },
+                        onBackClick = {
+                            AudioUtil.playCancel(context)
+                            currentSubTab = SidepanelSubTab.Main
+                        },
+                        onSessionCountChanged = { fpsTelemetryCount = it }
+                    )
+                }
+
                 SidepanelSubTab.ColorSchemeApps -> {
                     PerAppColorSchemeSubPane(
                         prefs = prefs,
@@ -523,10 +545,12 @@ private fun SidepanelMainSubPane(
     enabledColorCount: Int,
     enabledCrosshairCount: Int,
     touchMacroCount: Int,
+    fpsTelemetryCount: Int,
     activeWidgetCount: Int,
     hasCustomSidepanelBanner: Boolean,
     onOpenWidgetsAndBanner: () -> Unit,
     onOpenLiveMonitor: () -> Unit,
+    onOpenFpsTelemetry: () -> Unit,
     onOpenColorSchemeApps: () -> Unit,
     onOpenCrosshairApps: () -> Unit,
     onOpenTouchMacros: () -> Unit,
@@ -597,6 +621,18 @@ private fun SidepanelMainSubPane(
             summary = stringResource(if (lmEnabled) R.string.livemonitor_enabled_globally else R.string.disabled),
             enabled = sidepanelOn,
             onClick = onOpenLiveMonitor
+        )
+
+        SettingsActionCard(
+            icon = Icons.Rounded.QueryStats,
+            title = stringResource(R.string.fps_telemetry_title),
+            summary = when (fpsTelemetryCount) {
+                0 -> stringResource(R.string.fps_telemetry_subtitle)
+                1 -> stringResource(R.string.fps_telemetry_session_single)
+                else -> stringResource(R.string.fps_telemetry_sessions_count, fpsTelemetryCount)
+            },
+            enabled = true,
+            onClick = onOpenFpsTelemetry
         )
 
         SettingsActionCard(
