@@ -1,0 +1,24 @@
+// Soong build definition for ROM integration (system_ext/priv-app).
+// Place the built APK at AZenithSpace/prebuilt/AZenithSpace.apk (or update
+// `apk` below) and add `AZenithSpace` to PRODUCT_PACKAGES.
+
+android_app_import {
+    name: "AZenithSpace",
+    apk: "prebuilt/AZenithSpace.apk",
+    presigned: true,
+    privileged: true,
+    system_ext_specific: true,
+    dex_preopt: {
+        enabled: true,
+    },
+    required: [
+        "privapp-permissions-azenithspace.xml",
+    ],
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-azenithspace.xml",
+    src: "privapp-permissions-azenithspace.xml",
+    sub_dir: "permissions",
+    system_ext_specific: true,
+}

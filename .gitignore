@@ -9,16 +9,10 @@ modules/
 extracted/
 *.zip
 
-# gradle / android build outputs (Binder Resolver)
-Resolver/.gradle/
-Resolver/build/
-Resolver/app/build/
-Resolver/local.properties
-
-# Binder resolver APK — built from Resolver/, NOT committed. It gets embedded
-# into the binary with include_bytes! (src/daemon/codes.rs), so copy the gradle
-# output here before building locally:
-#   cd Resolver && ./gradlew assembleRelease
-#   cp app/build/outputs/apk/release/app-release-unsigned.apk ../Cargo/binder_resolver.apk
-# CI stages it automatically before `cargo ndk build`.
-Cargo/binder_resolver.apk
+# Gradle / Android build outputs (AZenithSpace)
+AZenithSpace/.gradle/
+AZenithSpace/.kotlin/
+AZenithSpace/build/
+AZenithSpace/app/build/
+AZenithSpace/local.properties
+AZenithSpace/prebuilt/

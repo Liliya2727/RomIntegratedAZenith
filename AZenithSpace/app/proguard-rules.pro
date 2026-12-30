@@ -1,0 +1,3 @@
+-keep class vendor.azenith.** { *; }
+-keep class android.os.ServiceManager { *; }
+-dontwarn org.lsposed.hiddenapibypass.**

@@ -93,3 +93,60 @@ jobs:
             packages/${{ steps.pkg.outputs.pkg_name }}.zip.sha256
           if-no-files-found: error
           retention-days: 30
+
+  build-space:
+    name: Build AZenithSpace APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build AZenithSpace APK
+        working-directory: AZenithSpace
+        run: ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Package AZenithSpace ROM bundle
+        id: pkg
+        run: |
+          VERSION=$(tr -d '[:space:]' < version)
+          PKG_NAME="AZenithSpace-v${VERSION}"
+          STAGE="dist/${PKG_NAME}"
+          APK=$(find AZenithSpace/app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)
+          if [ -z "$APK" ]; then
+            echo "error: AZenithSpace APK not found" >&2
+            exit 1
+          fi
+
+          mkdir -p "$STAGE/prebuilt"
+          install -m 644 "$APK" "$STAGE/prebuilt/AZenithSpace.apk"
+          install -m 644 \
+            AZenithSpace/Android.bp \
+            AZenithSpace/Android.mk \
+            AZenithSpace/privapp-permissions-azenithspace.xml \
+            "$STAGE/"
+          (cd "$STAGE" && sha256sum prebuilt/AZenithSpace.apk > SHA256SUMS)
+
+          mkdir -p packages
+          (cd "$STAGE" && zip -r "../../packages/${PKG_NAME}.zip" .)
+          sha256sum "packages/${PKG_NAME}.zip" > "packages/${PKG_NAME}.zip.sha256"
+          echo "pkg_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh "packages/${PKG_NAME}.zip"
+
+      - name: Upload AZenithSpace artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.pkg.outputs.pkg_name }}
+          path: |
+            packages/${{ steps.pkg.outputs.pkg_name }}.zip
+            packages/${{ steps.pkg.outputs.pkg_name }}.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
