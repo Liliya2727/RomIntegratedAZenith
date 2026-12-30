@@ -327,3 +327,36 @@ Logs are written to logcat under the `AZenith` tag:
 ```sh
 adb logcat -s AZenith
 ```
+
+---
+
+## AZenith Space (`com.android.azenithspace`) Integration
+
+`AZenithSpace/` provides the ROM-integrated **AZenith Space** hub and **Sidepanels** overlay as a `system_ext` privileged app (`com.android.azenithspace`). It talks directly to `vendor.azenith-service` through Binder AIDL v4 (`vendor.azenith.IAZenithService/default`) with zero `su` / `libsu` / `/data/adb` dependencies.
+
+### Layout in ROM Tree
+
+Place the release package (`AZenithSpace-v3.0.0.zip` from CI, or built locally with `cd AZenithSpace && ./gradlew :app:assembleRelease`) into `packages/apps/AZenithSpace/`:
+
+```text
+packages/apps/AZenithSpace/
+├── Android.bp                              # Soong prebuilt + privapp-permissions
+├── Android.mk                              # Legacy Make alternative (keep only one)
+├── prebuilt/AZenithSpace.apk               # Release APK
+└── privapp-permissions-azenithspace.xml    # Privileged permissions allowlist
+```
+
+> **Note:** Keep either `Android.bp` **or** `Android.mk` in your AOSP tree (not both at once) to avoid duplicate module definition errors.
+
+### Product Makefile
+
+```makefile
+PRODUCT_PACKAGES += \
+    AZenithSpace \
+    privapp-permissions-azenithspace.xml
+```
+
+### SELinux & Permissions
+
+- Privileged permissions (`WRITE_SETTINGS`, `WRITE_SECURE_SETTINGS`, `PACKAGE_USAGE_STATS`, `SYSTEM_ALERT_WINDOW`, `QUERY_ALL_PACKAGES`, etc.) are allowlisted in `privapp-permissions-azenithspace.xml` under `/system_ext/etc/permissions/`.
+- Binder IPC access from `priv_app` / `system_app` / `platform_app` to `vendor.azenith.IAZenithService/default` (`azenith_binder_service`) is documented in [sepolicyguide.md](sepolicyguide.md).

@@ -90,6 +90,46 @@ same way your ROM already handles its other system property writers.
 
 ---
 
+## 2b. Binder Service Context (`AZenithSpace` / `IAZenithService`)
+
+`vendor.azenith-service` registers `vendor.azenith.IAZenithService/default` on `/dev/binder`.
+To allow **AZenith Space** (`com.android.azenithspace`, installed as a `priv-app`) to look up and call the daemon over Binder AIDL without root, label the service in `/vendor/etc/selinux/vendor_service_contexts` (or `service_contexts`):
+
+```text
+vendor.azenith.IAZenithService/default    u:object_r:azenith_binder_service:s0
+```
+
+And add the following rules in `vendor_sepolicy.cil` / `azenith_sepolicy.cil`:
+
+```cil
+(type azenith_binder_service)
+(roletype object_r azenith_binder_service)
+(typeattributeset service_manager_type (azenith_binder_service))
+
+(allow azenith_service azenith_binder_service (service_manager (add find)))
+(allow priv_app azenith_binder_service (service_manager (find)))
+(allow system_app azenith_binder_service (service_manager (find)))
+(allow platform_app azenith_binder_service (service_manager (find)))
+(allow shell azenith_binder_service (service_manager (find)))
+
+(allow priv_app azenith_service (binder (call transfer)))
+(allow system_app azenith_service (binder (call transfer)))
+(allow platform_app azenith_service (binder (call transfer)))
+(allow shell azenith_service (binder (call transfer)))
+(allow azenith_service priv_app (binder (call transfer)))
+(allow azenith_service system_app (binder (call transfer)))
+(allow azenith_service platform_app (binder (call transfer)))
+```
+
+For direct refresh-rate & SurfaceFlinger display control, also ensure `azenith_service` can reach `surfaceflinger`:
+
+```cil
+(allow azenith_service surfaceflinger_service (service_manager (find)))
+(allow azenith_service surfaceflinger (binder (call transfer)))
+```
+
+---
+
 ## 3. Possible Denials (DIY)
 
 ### Denials may vary on different device/ROMs so address denials yourself!!

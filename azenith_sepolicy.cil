@@ -7,6 +7,8 @@
 (roletype object_r azenith_service_exec)
 (type azenith_prop)
 (roletype object_r azenith_prop)
+(type azenith_binder_service)
+(roletype object_r azenith_binder_service)
 
 ;; -----------------------------------
 ;; Define Typeattribute
@@ -15,6 +17,7 @@
 (typeattributeset mlstrustedsubject (azenith_service))
 (typeattributeset dev_type (azenith_service))
 (typeattributeset extended_core_property_type (azenith_prop))
+(typeattributeset service_manager_type (azenith_binder_service))
 (typepermissive azenith_service)
 
 ;; Allow service to get/set its own props
@@ -67,6 +70,22 @@
 (allow azenith_service battery_service (service_manager (find)))
 (allow azenith_service package_service (service_manager (find)))
 (allow azenith_service permission_service (service_manager (find)))
+(allow azenith_service surfaceflinger_service (service_manager (find)))
+(allow azenith_service surfaceflinger (binder (call transfer)))
+
+;; AZenith AIDL Binder service (vendor.azenith.IAZenithService/default) & AZenithSpace priv-app
+(allow azenith_service azenith_binder_service (service_manager (add find)))
+(allow priv_app azenith_binder_service (service_manager (find)))
+(allow system_app azenith_binder_service (service_manager (find)))
+(allow platform_app azenith_binder_service (service_manager (find)))
+(allow shell azenith_binder_service (service_manager (find)))
+(allow priv_app azenith_service (binder (call transfer)))
+(allow system_app azenith_service (binder (call transfer)))
+(allow platform_app azenith_service (binder (call transfer)))
+(allow shell azenith_service (binder (call transfer)))
+(allow azenith_service priv_app (binder (call transfer)))
+(allow azenith_service system_app (binder (call transfer)))
+(allow azenith_service platform_app (binder (call transfer)))
 
 ;; Storage / SDCard Access
 (allow azenith_service fuse (dir (search)))

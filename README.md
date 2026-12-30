@@ -56,6 +56,22 @@ That's it — `output/vendor.azenith-service` is the binary to drop into your ve
 
 ---
 
+## How to Add AZenith Space (`com.android.azenithspace`)?
+
+**AZenith Space** (Game Space + in-game Sidepanels) ships as a ROM-integrated `priv-app` under [`AZenithSpace/`](AZenithSpace) and communicates directly with `vendor.azenith-service` over Binder AIDL v4 (`vendor.azenith.IAZenithService/default`) — zero root / `su` required.
+
+1. Download `AZenithSpace-v3.0.0.zip` from GitHub Actions (or build via `./gradlew :app:assembleRelease` inside `AZenithSpace/`).
+2. Drop `prebuilt/AZenithSpace.apk`, `privapp-permissions-azenithspace.xml`, and either `Android.bp` (Soong) or `Android.mk` (Make) into your ROM tree (e.g. `packages/apps/AZenithSpace/`).
+3. Add to your device/product makefile:
+   ```makefile
+   PRODUCT_PACKAGES += \
+       AZenithSpace \
+       privapp-permissions-azenithspace.xml
+   ```
+4. Ensure the `azenith_binder_service` SEPolicy rules are applied — see [sepolicyguide.md](sepolicyguide.md).
+
+---
+
 ## Credits
 
 - [@Kombat](https://t.me/Kombat)
