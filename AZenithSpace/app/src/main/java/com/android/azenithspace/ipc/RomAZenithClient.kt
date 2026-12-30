@@ -3,10 +3,16 @@ package com.android.azenithspace.ipc
 import android.annotation.SuppressLint
 import android.os.IBinder
 import android.util.Log
+import com.android.azenithspace.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import vendor.azenith.IAZenithService
@@ -28,8 +34,6 @@ data class RefreshRateMode(
 
 /**
  * Pure Binder AIDL v4 client for `vendor.azenith.IAZenithService/default`.
- * Replaces the Magisk app's `AZenithIpcClient` + `RootUtils` + `ConfigUtils`
- * without requiring root (`su`) or `/data/adb` paths.
  */
 object RomAZenithClient {
     private const val TAG = "RomAZenithClient"
@@ -120,6 +124,34 @@ object RomAZenithClient {
         }
     }
 
+    fun isAvailable(): Boolean = getService() != null
+
+    fun getState(): String = withService("") { it.state }
+
+    fun getProfile(): Int = withService(_profileMode.value) { svc ->
+        val p = svc.profile
+        _profileMode.value = p
+        p
+    }
+
+    fun isAutoMode(): Boolean = withService(_autoMode.value) { svc ->
+        val a = svc.isAutoMode
+        _autoMode.value = a
+        a
+    }
+
+    fun getGameList(): List<String> = withService(_games.value) { svc ->
+        val list = svc.games
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        _games.value = list
+        list
+    }
+
+    fun getRefreshRateModes(): String = withService("[]") { it.refreshRateModes }
+
     suspend fun refreshAll() = withContext(Dispatchers.IO) {
         val svc = getService() ?: return@withContext
         runCatching {
@@ -144,65 +176,86 @@ object RomAZenithClient {
         }
     }
 
-    suspend fun setProfile(mode: Int): Boolean = withContext(Dispatchers.IO) {
+    fun setProfile(mode: Int): Boolean {
         val ok = withService(false) { it.setProfile(mode) }
         if (ok) {
             _profileMode.value = mode
             _autoMode.value = false
         }
-        ok
+        return ok
     }
 
-    suspend fun setAutoMode(auto: Boolean): Boolean = withContext(Dispatchers.IO) {
+    fun setAutoMode(auto: Boolean): Boolean {
         val ok = withService(false) { it.setAutoMode(auto) }
         if (ok) {
             _autoMode.value = auto
-            refreshAll()
         }
-        ok
+        return ok
     }
 
-    suspend fun setDisabled(disabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+    fun setDisabled(disabled: Boolean): Boolean {
         val ok = withService(false) { it.setDisabled(disabled) }
         if (ok) _disabled.value = disabled
-        ok
+        return ok
     }
 
-    suspend fun setConfig(key: String, value: String): Boolean = withContext(Dispatchers.IO) {
+    fun setConfig(key: String, value: String): Boolean =
         withService(false) { it.setConfig(key, value) }
-    }
 
-    suspend fun getConfig(key: String): String = withContext(Dispatchers.IO) {
+    fun getConfig(key: String): String =
         withService("") { it.getConfig(key) }
-    }
 
-    suspend fun addGame(pkg: String): Boolean = withContext(Dispatchers.IO) {
+    fun addGame(pkg: String): Boolean {
         val ok = withService(false) { it.addGame(pkg) }
-        if (ok) refreshAll()
-        ok
+        if (ok) getGameList()
+        return ok
     }
 
-    suspend fun removeGame(pkg: String): Boolean = withContext(Dispatchers.IO) {
+    fun removeGame(pkg: String): Boolean {
         val ok = withService(false) { it.removeGame(pkg) }
-        if (ok) refreshAll()
-        ok
+        if (ok) getGameList()
+        return ok
     }
 
-    suspend fun setRefreshRate(fps: Int): Boolean = withContext(Dispatchers.IO) {
+    fun setRefreshRate(fps: Int): Boolean =
         withService(false) { it.setRefreshRate(fps) }
-    }
 
-    suspend fun setRenderer(renderer: String): Boolean = withContext(Dispatchers.IO) {
+    fun setRenderer(renderer: String): Boolean =
         withService(false) { it.setRenderer(renderer) }
-    }
 
-    suspend fun setDnd(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+    fun setDnd(enabled: Boolean): Boolean =
         withService(false) { it.setDnd(enabled) }
-    }
 
-    suspend fun clearBackgroundApps(): Boolean = withContext(Dispatchers.IO) {
+    fun clearBackgroundApps(): Boolean =
         withService(false) { it.clearBackgroundApps() }
-    }
+
+    fun observeProfileValue(): Flow<String> = flow {
+        while (true) {
+            emit(getProfile().toString())
+            delay(1500)
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    fun observeProfileRes(): Flow<Int> = flow {
+        while (true) {
+            val res = when (getProfile()) {
+                0 -> R.string.status_initializing
+                1 -> R.string.profile_performance
+                2 -> R.string.profile_balanced
+                3 -> R.string.profile_eco
+                else -> R.string.status_unknown
+            }
+            emit(res)
+            delay(1500)
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    fun observeAutoMode(): Flow<String> = flow {
+        while (true) {
+            emit(if (isAutoMode()) "1" else "0")
+            delay(1500)
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     fun parseDeviceState(toml: String): DeviceState {
         var profile = "none"

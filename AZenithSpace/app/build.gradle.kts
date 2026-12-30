@@ -6,6 +6,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.agp.app)
     alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.aboutlibraries)
     id("kotlin-parcelize")
 }
 
@@ -101,6 +102,11 @@ dependencies {
     implementation(libs.haze.blur)
     implementation(libs.haze.blur.material3)
     implementation(libs.kyant.backdrop)
+    implementation(libs.miuix.ui)
+    implementation(libs.ansi.library)
+    implementation(libs.ansi.library.ktx)
+    implementation(libs.compose.markdown)
+    implementation(libs.aboutlibraries.compose.m3)
 
     implementation(libs.io.coil.kt.coil.compose)
     implementation(libs.coil.gif)
