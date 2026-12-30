@@ -56,6 +56,9 @@ const DIR_KEYS: &[(&str, &str, Option<&str>)] = &[
     ("BASE_DIR", "/data/vendor/AZenithInt", None),
     ("GAMELIST_DIR", "gamelist", Some("BASE_DIR")),
     ("API_DIR", "API", Some("BASE_DIR")),
+    ("FRAMERATEDATA_DIR", "frameratedata", Some("BASE_DIR")),
+    ("SCREENSHOT_DIR", "/sdcard/Pictures/Screenshots", Some("BASE_DIR")),
+    ("SCREENREC_DIR", "/sdcard/Movies", Some("BASE_DIR")),
 ];
 
 /// File keys: (constant name = key name, default, parent).
@@ -68,6 +71,7 @@ const FILE_KEYS: &[(&str, &str, &str)] = &[
     // carries the same information (active app, applied profile) they do.
     ("STATE_FILE", "state.toml", "API_DIR"),
     ("GAMELIST_FILE", "gamelist.txt", "GAMELIST_DIR"),
+    ("PERAPP_FILE", "perapp.conf", "GAMELIST_DIR"),
     ("CURRENT_PROFILE", "current_profile", "API_DIR"),
     ("GAMEINFO", "gameinfo", "API_DIR"),
     ("SAVED_GOVERNOR", "saved_governor", "API_DIR"),

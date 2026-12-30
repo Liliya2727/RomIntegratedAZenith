@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::common::log::{comp, info, warn};
+use crate::common::paths::{FRAMERATEDATA_DIR, SCREENREC_DIR, SCREENSHOT_DIR};
 
 // ---------------- Timestamp helper ----------------
 
@@ -306,7 +307,7 @@ pub(crate) fn start_fps_record(pkg: &str) -> bool {
     set_fps_rec_state(format!("recording {csv_name}"));
 
     std::thread::spawn(move || {
-        let dir = "/sdcard/Android/data/com.android.azenithspace/files/frameratedata";
+        let dir = FRAMERATEDATA_DIR;
         let _ = fs::create_dir_all(dir);
         let csv_path = format!("{dir}/{csv_name}");
         let json_path = format!("{dir}/{slug}.json");
@@ -319,7 +320,7 @@ pub(crate) fn start_fps_record(pkg: &str) -> bool {
             std::thread::sleep(Duration::from_secs(1));
         }
         if samples.len() < 5 {
-            set_fps_rec_state("idle".to_string());
+            set_fps_rec_state("too_short".to_string());
             return;
         }
         let mut csv = String::from("timestamp_ms,fps\n");
@@ -340,7 +341,7 @@ pub(crate) fn start_fps_record(pkg: &str) -> bool {
             fps_vals.len()
         );
         let _ = fs::write(&json_path, json);
-        set_fps_rec_state("idle".to_string());
+        set_fps_rec_state(format!("saved {csv_name}"));
         info!(comp::DAEMON, "fps record saved: {csv_path} (avg={avg:.1}, samples={})", fps_vals.len());
     });
     true
@@ -416,7 +417,7 @@ pub(crate) fn is_bypass_charging() -> bool {
 // ---------------- Screenshot ----------------
 
 pub(crate) fn take_screenshot() -> String {
-    let out_dir = "/sdcard/Pictures/Screenshots";
+    let out_dir = SCREENSHOT_DIR;
     let _ = fs::create_dir_all(out_dir);
     let out_path = format!("{out_dir}/AZenith_{}.png", timestamp_slug());
     let ok = Command::new("/system/bin/screencap")
@@ -491,7 +492,7 @@ pub(crate) fn start_screen_record(opts: &str) -> bool {
     if SCREENREC_PID.load(Ordering::Acquire) > 0 {
         return true;
     }
-    let out_dir = "/sdcard/Movies";
+    let out_dir = SCREENREC_DIR;
     let _ = fs::create_dir_all(out_dir);
     let out_path = format!("{out_dir}/AZenith_{}.mp4", timestamp_slug());
     let mut args = parse_screenrec_args(opts);

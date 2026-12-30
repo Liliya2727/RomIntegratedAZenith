@@ -13,7 +13,7 @@ use std::fs;
 use std::sync::{Mutex, OnceLock};
 
 use crate::common::log::{comp, info};
-use crate::common::paths::GAMELIST_DIR;
+use crate::common::paths::{GAMELIST_DIR, PERAPP_FILE};
 use crate::daemon::state::write_atomic;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,8 +102,8 @@ fn sanitize_value(raw: &str) -> String {
     }
 }
 
-fn store_path() -> String {
-    format!("{GAMELIST_DIR}/perapp.conf")
+fn store_path() -> &'static str {
+    PERAPP_FILE
 }
 
 fn store() -> &'static Mutex<BTreeMap<String, AppOverride>> {
@@ -132,7 +132,7 @@ fn flush_locked(map: &BTreeMap<String, AppOverride>) {
         }
     }
     let _ = fs::create_dir_all(GAMELIST_DIR);
-    write_atomic(&store_path(), &out);
+    write_atomic(store_path(), &out);
 }
 
 pub(crate) fn set_key(pkg: &str, key: &str, value: &str) -> bool {
