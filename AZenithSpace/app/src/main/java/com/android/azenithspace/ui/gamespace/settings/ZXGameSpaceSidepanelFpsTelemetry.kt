@@ -504,7 +504,11 @@ private fun TelemetrySessionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SidepanelPackageIcon(packageName = session.pkg, size = 38.dp)
+        SidepanelPackageIcon(
+            packageName = session.pkg,
+            fallbackIcon = Icons.Rounded.QueryStats,
+            contentDescription = session.appLabel
+        )
 
         Column(
             modifier = Modifier.weight(1f),
@@ -904,7 +908,11 @@ private fun TelemetryHeroCard(session: TelemetrySessionSummary) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                SidepanelPackageIcon(packageName = session.pkg, size = 48.dp)
+                SidepanelPackageIcon(
+                    packageName = session.pkg,
+                    fallbackIcon = Icons.Rounded.QueryStats,
+                    contentDescription = session.appLabel
+                )
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
