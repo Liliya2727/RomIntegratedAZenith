@@ -28,7 +28,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -73,7 +72,6 @@ import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.material3.Material3
 import dev.chrisbanes.haze.blur.hazeBlur
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.android.azenithspace.ui.theme.ACCENT_TINT_BLUR
 import com.android.azenithspace.ui.theme.accentTint
 import com.android.azenithspace.ui.theme.azShape
@@ -134,7 +132,7 @@ fun AZenithDialog(
         )
     }
 
-    val containerColor = spec.containerColor ?: MiuixTheme.colorScheme.surfaceContainer
+    val containerColor = spec.containerColor ?: MaterialTheme.colorScheme.surfaceContainerHigh
 
     var wasVisible by remember { mutableStateOf(false) }
     val dialogFocusManager = LocalFocusManager.current
@@ -241,7 +239,8 @@ fun AZenithDialog(
             enter = if (dialogsAnimated) Motion.scrimEnter() else EnterTransition.None,
             exit = if (dialogsAnimated) Motion.scrimExit() else ExitTransition.None
         ) {
-            val scrimColor = MiuixTheme.colorScheme.windowDimming
+            val amoled = MaterialTheme.colorScheme.surfaceContainerLowest == Color.Black
+            val scrimColor = if (amoled) Color.Black.copy(alpha = 0.5f) else MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -277,8 +276,7 @@ fun AZenithDialog(
                     else -> Motion.cardExitTo(cardOrigin)
                 }
             ) {
-                val cardShape = azShape(spec.cornerRadius.coerceAtMost(26.dp))
-                val miuix = MiuixTheme.colorScheme
+                val cardShape = azShape(spec.cornerRadius)
                 val sharedModifier = if (useSharedBounds) {
                     with(sharedScope) {
                         Modifier.sharedBounds(
@@ -300,11 +298,19 @@ fun AZenithDialog(
                         .widthIn(min = spec.minWidth, max = spec.maxWidth)
                         .onGloballyPositioned { cardSize = it.size }
                         .clip(cardShape)
-                        .background(containerColor)
-                        .border(
-                            width = 0.5.dp,
-                            color = miuix.outline.copy(alpha = 0.16f),
-                            shape = cardShape
+                        .then(
+                            if (isBlurEnabled && hazeState != null) {
+                                Modifier.hazeBlur(
+                                input = HazeInput.Sources(hazeState),
+                                style = HazeBlurStyle.Material3(
+                                    containerColor = containerColor.copy(alpha = 0.35f)
+                                        .accentTint(ACCENT_TINT_BLUR)
+                                ) { blurRadius(24.dp) }
+                            )
+                            } else Modifier
+                        )
+                        .background(
+                            if (isBlurEnabled) Color.Transparent else containerColor
                         )
                         // Block pointer input while the dialog is animating out so rapid taps
                         // on the same spot cannot trigger options inside the closing card.

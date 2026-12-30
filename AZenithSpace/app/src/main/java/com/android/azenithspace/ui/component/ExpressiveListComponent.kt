@@ -27,13 +27,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -66,16 +60,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.ui.state.ToggleableState
-import top.yukonga.miuix.kmp.basic.Card as MiuixCard
-import top.yukonga.miuix.kmp.basic.CardDefaults as MiuixCardDefaults
-import top.yukonga.miuix.kmp.basic.Checkbox as MiuixCheckbox
-import top.yukonga.miuix.kmp.basic.RadioButton as MiuixRadioButton
-import top.yukonga.miuix.kmp.basic.SmallTitle as MiuixSmallTitle
-import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -109,7 +94,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.alpha
@@ -143,29 +127,39 @@ fun ExpressiveList(
     modifier: Modifier = Modifier,
     title: String = "",
     content: List<@Composable () -> Unit>,
-    containerColor: Color = MiuixTheme.colorScheme.surfaceContainer,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
 ) {
     if (content.isEmpty()) return
     val m = currentPersonalization().cornerMultiplier
-    val cardCorner = 16.dp * m
-    val dividerColor = MiuixTheme.colorScheme.dividerLine
 
     Column(modifier = modifier) {
         if (title.isNotEmpty()) {
-            MiuixSmallTitle(
+            Text(
                 text = title,
-                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
             )
         }
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-            MiuixCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = cardCorner,
-                colors = MiuixCardDefaults.defaultColors(color = containerColor)
+            Column(
+                modifier = Modifier.clip(
+                    singleShape(m)
+                ),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                content.forEach { itemContent ->
-                    val shape = RoundedCornerShape(0.dp)
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                content.forEachIndexed { index, itemContent ->
+                    val shape = when {
+                        content.size == 1 -> singleShape(m)
+                        index == 0 -> topShape(m)
+                        index == content.size - 1 -> bottomShape(m)
+                        else -> middleShape(m)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .clip(shape)
+                            .background(containerColor, shape)
+                    ) {
                         ProvideRowShape(shape) { itemContent() }
                     }
                 }
@@ -186,26 +180,34 @@ fun <T> ExpressiveLazyList(
     itemContentIndexed: (@Composable (index: Int, T) -> Unit)? = null,
 ) {
     val m = currentPersonalization().cornerMultiplier
-    val itemShape = RoundedCornerShape(16.dp * m)
     Column(modifier = modifier) {
         if (title.isNotEmpty()) {
-            MiuixSmallTitle(
+            Text(
                 text = title,
-                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
             )
         }
         LazyColumn(
             state = state,
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             contentPadding = contentPadding
         ) {
             itemsIndexed(
                 items = items,
                 key = if (key != null) { _, item -> key(item) } else null
             ) { index, item ->
+                val shape = when {
+                    items.size == 1 -> singleShape(m)
+                    index == 0 -> topShape(m)
+                    index == items.lastIndex -> bottomShape(m)
+                    else -> middleShape(m)
+                }
                 Column(
                     modifier = Modifier
+
                         .animateItem(
                             fadeInSpec = null,
                             fadeOutSpec = null,
@@ -214,13 +216,13 @@ fun <T> ExpressiveLazyList(
                                 stiffness = Spring.StiffnessLow
                             )
                         )
-                        .clip(itemShape)
+                        .clip(shape)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
                     CompositionLocalProvider(
                         LocalContentColor provides MaterialTheme.colorScheme.onSurface
                     ) {
-                        ProvideRowShape(itemShape) {
+                        ProvideRowShape(shape) {
                             if (itemContentIndexed != null) {
                                 itemContentIndexed(index, item)
                             } else {
@@ -299,7 +301,7 @@ fun ExpressiveListItem(
             headlineContent()
             if (supportingContent != null) {
                 CompositionLocalProvider(
-                    LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant
+                    LocalContentColor provides MaterialTheme.colorScheme.outline
                 ) {
                     ProvideTextStyle(value = MaterialTheme.typography.bodySmall) {
                         supportingContent()
@@ -371,7 +373,7 @@ fun ExpressiveListItemHighlight(
             headlineContent()
             if (supportingContent != null) {
                 CompositionLocalProvider(
-                    LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant
+                    LocalContentColor provides MaterialTheme.colorScheme.outline
                 ) {
                     ProvideTextStyle(value = MaterialTheme.typography.bodySmall) {
                         supportingContent()
@@ -428,20 +430,10 @@ fun ExpressiveInfoCard(
     ) {
         if (leadingContent != null) {
             Box(
-                modifier = Modifier
-                    .padding(end = 12.dp)
-                    .alpha(0.68f)
-                    .graphicsLayer {
-                        scaleX = 0.82f
-                        scaleY = 0.82f
-                    },
+                modifier = Modifier.padding(end = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
-                CompositionLocalProvider(
-                    LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant
-                ) {
-                    leadingContent()
-                }
+                leadingContent()
             }
         }
         
@@ -450,18 +442,13 @@ fun ExpressiveInfoCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.Center
             ) {
                 CompositionLocalProvider(
-                    LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant
+                    LocalContentColor provides MaterialTheme.colorScheme.outline
                 ) {
-                    ProvideTextStyle(
-                        value = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        )
-                    ) {
+                    ProvideTextStyle(value = MaterialTheme.typography.bodyMedium) {
                         supportingContent()
                     }
                 }
@@ -522,12 +509,40 @@ fun ExpressiveSwitchItem(
             onValueChange = handleCheckedChange
         ),
         headlineContent = { Text(title) },
-        leadingContent = null,
+        leadingContent = icon?.let {
+            {
+                LeadingIcon(
+                    icon = it,
+                    contentDescription = title,
+                    contentColor = if (enabled) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                )
+            }
+        },
         trailingContent = {
-            MiuixSwitch(
+            Switch(
                 checked = checked,
+                enabled = enabled,
+                thumbContent = {
+                    if (checked) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = null,
+                            tint = if (enabled) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                        )
+                    }
+                }, 
                 onCheckedChange = handleCheckedChange,
-                enabled = enabled
+                interactionSource = interactionSource
             )
         },
         supportingContent = summary?.let { { Text(it) } },
@@ -601,26 +616,41 @@ fun ExpressiveDropdownItem(
         focusKey = focusKey,
         focusIndex = focusIndex,
         onClick = if (enabled) openMenu else null,
-        leadingContent = null,
+        leadingContent = icon?.let { { LeadingIcon(icon = it, contentDescription = title) } },
         headlineContent = { Text(text = title) },
-        supportingContent = summary?.let { { Text(it) } },
-        trailingContent = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (selectedLabel.isNotEmpty()) {
+        supportingContent = {
+            val valueColor = if (enabled) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Column {
+                if (summary != null) {
+                    Text(summary)
+                }
+                Surface(
+                    color = valueColor.copy(alpha = 0.1f),
+                    shape = azShape(14.dp),
+                    modifier = if (summary != null) Modifier.padding(top = 4.dp) else Modifier
+                ) {
                     BlurCrossfadeText(
                         text = selectedLabel,
-                        modifier = Modifier.widthIn(max = 128.dp),
-                        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        color = valueColor,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
                     )
                 }
-                MiuixArrowRight()
             }
+        },
+        trailingContent = {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         },
         enabled = enabled
     )
@@ -702,7 +732,7 @@ fun ExpressiveRadioItem(
         ),
         headlineContent = { Text(title) },
         leadingContent = {
-            MiuixRadioButton(
+            RadioButton(
                 selected = selected,
                 onClick = null,
                 enabled = enabled
@@ -739,10 +769,12 @@ fun ExpressiveCheckboxItem(
         ),
         headlineContent = { Text(title) },
         leadingContent = {
-            MiuixCheckbox(
-                state = ToggleableState(checked),
-                onClick = { onCheckedChange(!checked) },
-                enabled = enabled
+            Checkbox(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange,
+                interactionSource = interactionSource,
+                modifier = Modifier.size(24.dp)
             )
         },
         supportingContent = summary?.let { { Text(it) } },
@@ -758,25 +790,35 @@ fun ExpressiveColumn(
 ) {
     if (content.isEmpty()) return
     val m = currentPersonalization().cornerMultiplier
-    val cardCorner = 16.dp * m
-    val dividerColor = MiuixTheme.colorScheme.dividerLine
 
     Column(modifier = modifier) {
         if (title.isNotEmpty()) {
-            MiuixSmallTitle(
+            Text(
                 text = title,
-                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
             )
         }
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-            MiuixCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = cardCorner,
-                colors = MiuixCardDefaults.defaultColors(color = MiuixTheme.colorScheme.surfaceContainer)
+            Column(
+                modifier = Modifier.clip(
+                    singleShape(m)
+                ),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                content.forEach { itemContent ->
-                    val shape = RoundedCornerShape(0.dp)
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                content.forEachIndexed { index, itemContent ->
+                    val shape = when {
+                        content.size == 1 -> singleShape(m)
+                        index == 0 -> topShape(m)
+                        index == content.size - 1 -> bottomShape(m)
+                        else -> middleShape(m)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .clip(shape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow, shape)
+                    ) {
                         ProvideRowShape(shape) { itemContent() }
                     }
                 }
@@ -789,11 +831,14 @@ fun ExpressiveColumn(
 fun LeadingIcon(
     icon: ImageVector,
     contentDescription: String? = null,
-    containerColor: androidx.compose.ui.graphics.Color = Color.Transparent,
-    contentColor: androidx.compose.ui.graphics.Color = LocalContentColor.current
+    containerColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+    contentColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary
 ) {
     Box(
-        modifier = Modifier.size(28.dp),
+        modifier = Modifier
+            .size(36.dp)
+            .clip(azShape(12.dp))
+            .background(containerColor),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -807,73 +852,19 @@ fun LeadingIcon(
 
 @Composable
 fun SmallLeadingIcon(icon: ImageVector) {
-    Box(
-        modifier = Modifier.size(28.dp),
-        contentAlignment = Alignment.Center
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = azShape(12.dp),
+        color = cs.primary.copy(alpha = 0.12f),
+        modifier = Modifier.size(36.dp)
     ) {
         Icon(
             icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(22.dp)
-        )
-    }
-}
-
-/**
- * Crisp ultra-thin HyperOS/Miuix right chevron matching KowSU's SuperArrow.
- */
-@Composable
-fun MiuixArrowRight(
-    modifier: Modifier = Modifier,
-    tint: Color = MiuixTheme.colorScheme.onSurfaceVariantActions
-) {
-    Canvas(modifier = modifier.size(width = 10.dp, height = 16.dp)) {
-        val stroke = 1.6.dp.toPx()
-        val insetX = size.width * 0.22f
-        val insetY = size.height * 0.16f
-        val path = Path().apply {
-            moveTo(insetX, insetY)
-            lineTo(size.width - insetX, size.height / 2f)
-            lineTo(insetX, size.height - insetY)
-        }
-        drawPath(
-            path = path,
-            color = tint,
-            style = Stroke(
-                width = stroke,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
-    }
-}
-
-/**
- * Crisp HyperOS/Miuix back chevron matching KowSU subscreen top bars.
- */
-@Composable
-fun MiuixArrowBack(
-    modifier: Modifier = Modifier,
-    tint: Color = MiuixTheme.colorScheme.onSurface
-) {
-    Canvas(modifier = modifier.size(width = 14.dp, height = 22.dp)) {
-        val stroke = 1.9.dp.toPx()
-        val insetX = size.width * 0.22f
-        val insetY = size.height * 0.16f
-        val path = Path().apply {
-            moveTo(size.width - insetX, insetY)
-            lineTo(insetX, size.height / 2f)
-            lineTo(size.width - insetX, size.height - insetY)
-        }
-        drawPath(
-            path = path,
-            color = tint,
-            style = Stroke(
-                width = stroke,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
+            tint = cs.primary,
+            modifier = Modifier
+                .padding(7.dp)
+                .size(22.dp)
         )
     }
 }
@@ -947,6 +938,10 @@ fun ExpressiveSliderItem(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                if (icon != null) {
+                    LeadingIcon(icon = icon, contentDescription = title)
+                    Spacer(modifier = Modifier.width(16.dp))
+                }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
@@ -954,11 +949,18 @@ fun ExpressiveSliderItem(
                 )
             }
 
-            Text(
-                text = badgeText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MiuixTheme.colorScheme.onSurfaceVariantActions
-            )
+            Surface(
+                color = colorScheme.primaryContainer,
+                shape = azShape(12.dp)
+            ) {
+                Text(
+                    text = badgeText,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onPrimaryContainer
+                )
+            }
         }
         
         Spacer(modifier = Modifier.height(4.dp))
@@ -967,12 +969,10 @@ fun ExpressiveSliderItem(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = colorScheme.onSurfaceVariant,
+                color = colorScheme.outline,
                 modifier = Modifier.padding(top = 2.dp)
             )
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
 
         ZenithSlider(
             value = sliderPosition,
@@ -981,7 +981,7 @@ fun ExpressiveSliderItem(
             valueRange = valueRange,
             steps = steps,
             enabled = enabled,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().height(40.dp)
         )
     }
 }

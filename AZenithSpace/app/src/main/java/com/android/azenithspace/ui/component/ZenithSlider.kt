@@ -19,11 +19,17 @@
 package com.android.azenithspace.ui.component
 
 import android.view.KeyEvent
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -33,9 +39,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
-import top.yukonga.miuix.kmp.basic.Slider as MiuixSlider
-import top.yukonga.miuix.kmp.basic.SliderDefaults as MiuixSliderDefaults
+import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.round
 import com.android.azenithspace.ui.util.fireTapHaptic
 import com.android.azenithspace.ui.util.sliderTick
 
@@ -83,10 +92,60 @@ internal fun ZenithSlider(
         if (steps > 0) span / (steps + 1) else span / 20f
     }
 
-    Box(modifier = modifier) {
-        MiuixSlider(
+    Box(
+        modifier = modifier.pointerInput(enabled, valueRange, steps) {
+            // Material's own slider seeks only after the finger passes touch slop, so a
+            // plain tap on the track highlights it and leaves the thumb where it was.
+            // This is an ancestor of the Slider, so it still sees the event after the
+            // child consumes it, and it only fires when nothing was dragged -- every
+            // real drag is already handled by the slider itself.
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                // Main pass: Material's Slider consumes the down, so an unconsumed
+                // wait on Initial would never fire for us.
+                val down = awaitFirstDown(
+                    requireUnconsumed = false,
+                    pass = PointerEventPass.Main
+                )
+                val reach = THUMB_RADIUS.toPx()
+                val usable = size.width - reach * 2f
+                if (usable <= 0f) return@awaitEachGesture
+                val raw = valueRange.start + (down.position.x - reach) / usable *
+                    (valueRange.endInclusive - valueRange.start)
+                val snapped = snapToTick(raw, valueRange, steps)
+                val tapSlop = TAP_SLOP.toPx()
+                // Only a press that never became a drag seeks: the slider itself owns
+                // real drags, and it consumed the movement this branch never sees.
+                var dragged = false
+                var pointer = down.id
+                while (true) {
+                    val change = awaitPointerEvent().changes.firstOrNull { it.id == pointer }
+                        ?: break
+                    if (!change.pressed) break
+                    if ((change.position - down.position).getDistance() > tapSlop) {
+                        dragged = true
+                    }
+                }
+                if (!dragged) {
+                    if (snapped != value) onValueChange(snapped)
+                    onValueChangeFinished()
+                    fireTapHaptic(haptic)
+                }
+            }
+        }
+    ) {
+        val sliderState = rememberSliderState(
             value = value,
+            steps = steps,
+            trackRange = valueRange
+        )
+        LaunchedEffect(value) {
+            if (sliderState.value != value) sliderState.value = value
+        }
+        Slider(
+            state = sliderState,
             onValueChange = { raw ->
+                sliderState.value = raw
                 val tick = sliderTick(raw, valueRange, steps)
                 if (tick != lastTick) {
                     lastTick = tick
@@ -122,13 +181,37 @@ internal fun ZenithSlider(
                 }
                 .gamepadFocusOutline(register = true, slider = true),
             enabled = enabled,
-            valueRange = valueRange,
-            steps = steps,
             onValueChangeFinished = onValueChangeFinished,
-            colors = MiuixSliderDefaults.sliderColors(
-                foregroundColor = accent,
-                disabledForegroundColor = accent.copy(alpha = 0.38f),
+            colors = SliderDefaults.colors(
+                thumbColor = accent,
+                activeTrackColor = accent,
+                activeTickColor = accent,
+                inactiveTrackColor = accent.copy(alpha = 0.24f),
+                disabledThumbColor = accent.copy(alpha = 0.38f),
+                disabledActiveTrackColor = accent.copy(alpha = 0.38f),
+                disabledActiveTickColor = accent.copy(alpha = 0.38f),
+                disabledInactiveTrackColor = accent.copy(alpha = 0.12f),
+                disabledInactiveTickColor = accent.copy(alpha = 0.12f),
             ),
         )
     }
+}
+
+/** Half the M3 slider thumb (HandleWidth 44dp); the usable track is inset by this. */
+private val THUMB_RADIUS = 22.dp
+
+/** Movement past this means the press became a drag, which the slider handles itself. */
+private val TAP_SLOP = 12.dp
+
+/** Nearest tick of the slider's own scale: `steps` dividers means `steps + 1` ticks. */
+private fun snapToTick(
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int,
+): Float {
+    val span = range.endInclusive - range.start
+    if (span <= 0f || steps <= 0) return value.coerceIn(range.start, range.endInclusive)
+    val ticks = steps + 1
+    val snapped = round((value - range.start) / span * ticks) / ticks
+    return (range.start + snapped * span).coerceIn(range.start, range.endInclusive)
 }

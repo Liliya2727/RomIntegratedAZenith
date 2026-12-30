@@ -1,19 +1,3 @@
-/*
- * Copyright (C) 2026-2027 Zexshia
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-
 package com.android.azenithspace.ui.theme
 
 import android.content.Context
@@ -501,7 +485,7 @@ enum class NavStyle(val labelRes: Int) {
  * which a fixed dp radius cannot guarantee.
  */
 /** Radius the banner and the cards around it are authored against, in dp. */
-private const val BANNER_CORNER_DP = 16f
+private const val BANNER_CORNER_DP = 26f
 
 // Rest point of the bar-corners dial: fully rounded, which is the Material
 // capsule the stock floating bar uses.
