@@ -281,6 +281,24 @@ class ZXGameSpaceActivity : ComponentActivity() {
             ZXSidePanelService.show(this)
         }
 
+        // Request Wi-Fi (Location) and Bluetooth Connect runtime permissions when not pre-granted by ROM/daemon.
+        val missingPerms = buildList {
+            if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                add(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                add(android.Manifest.permission.BLUETOOTH_CONNECT)
+            }
+        }
+        if (missingPerms.isNotEmpty()) {
+            requestPermissions(missingPerms.toTypedArray(), 1001)
+        }
+
         setContent {
             // Material You straight through: the shell reads the same dynamic palette as the
             // manager, in whichever mode the system is in, so there is no branded dark room.

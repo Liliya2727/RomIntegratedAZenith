@@ -686,7 +686,26 @@ internal suspend fun loadBondedBluetoothDevices(
     byMac.values.toList()
 }
 
-internal suspend fun loadConnectedBluetoothMacs(): Set<String> = emptySet()
+@SuppressLint("MissingPermission")
+internal suspend fun loadConnectedBluetoothMacs(
+    bluetoothManager: BluetoothManager? = null
+): Set<String> = withContext(Dispatchers.IO) {
+    val connected = LinkedHashSet<String>()
+    val adapter = bluetoothManager?.adapter ?: return@withContext connected
+    val isConnectedMethod = runCatching {
+        BluetoothDevice::class.java.getMethod("isConnected")
+    }.getOrNull()
+    runCatching {
+        adapter.bondedDevices?.forEach { dev ->
+            val mac = dev.address?.uppercase(Locale.US) ?: return@forEach
+            val isConn = runCatching {
+                isConnectedMethod?.invoke(dev) as? Boolean
+            }.getOrDefault(false) == true
+            if (isConn) connected.add(mac)
+        }
+    }
+    connected
+}
 
 @Composable
 internal fun rememberQuickConnectedBluetoothNames(
@@ -722,7 +741,7 @@ internal fun rememberQuickConnectedBluetoothNames(
         }
         if (!active) return@LaunchedEffect
         bondedDevices = loadBondedBluetoothDevices(btManager)
-        connectedMacs = loadConnectedBluetoothMacs()
+        connectedMacs = loadConnectedBluetoothMacs(btManager)
     }
 
     return remember(audioEndpoints, inputDevices, bondedDevices, connectedMacs, isBtOn) {

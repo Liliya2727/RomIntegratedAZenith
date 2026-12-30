@@ -125,16 +125,87 @@ internal data class QuickBtDeviceEntry(
     val isConnected: Boolean
 )
 
+@Suppress("DEPRECATION")
+@android.annotation.SuppressLint("MissingPermission")
 private suspend fun loadWifiEntries(connectedSsid: String?): List<QuickWifiEntry> = withContext(Dispatchers.IO) {
-    val active = connectedSsid?.takeIf { it.isNotBlank() && it != "Wi-Fi" && it != "<unknown ssid>" }
-    if (active != null) {
-        listOf(QuickWifiEntry(ssid = active, isConnected = true))
-    } else {
-        emptyList()
+    val ctx = if (com.android.azenithspace.AZenithSpaceApp.isInitialized()) {
+        com.android.azenithspace.AZenithSpaceApp.appContext
+    } else null
+    val wm = ctx?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+
+    val connInfo = runCatching { wm?.connectionInfo }.getOrNull()
+    val infoSsid = connInfo?.ssid?.trim()?.removeSurrounding("\"")
+        ?.takeIf { it.isNotBlank() && it != "<unknown ssid>" && it != "0x" }
+    val active = infoSsid
+        ?: connectedSsid?.takeIf { it.isNotBlank() && it != "Wi-Fi" && it != "<unknown ssid>" }
+
+    val entriesBySsid = LinkedHashMap<String, QuickWifiEntry>()
+
+    runCatching {
+        wm?.scanResults?.forEach { sr ->
+            val ssid = sr.SSID?.trim()?.removeSurrounding("\"").orEmpty()
+            if (ssid.isBlank() || ssid == "<hidden>" || ssid == "<unknown ssid>") return@forEach
+            val caps = sr.capabilities.orEmpty()
+            val isWpa3 = caps.contains("SAE", ignoreCase = true) || caps.contains("WPA3", ignoreCase = true)
+            val isSecured = isWpa3 || caps.contains("WPA", ignoreCase = true) ||
+                caps.contains("WEP", ignoreCase = true) || caps.contains("EAP", ignoreCase = true)
+            val secType = when {
+                isWpa3 -> "wpa3"
+                isSecured -> "wpa2"
+                else -> "open"
+            }
+            val isConn = !active.isNullOrBlank() && ssid == active
+            val existing = entriesBySsid[ssid]
+            if (existing == null || (existing.rssi == null || sr.level > existing.rssi)) {
+                entriesBySsid[ssid] = QuickWifiEntry(
+                    ssid = ssid,
+                    rssi = sr.level,
+                    frequencyMhz = sr.frequency.takeIf { it in 2400..7200 },
+                    isSecured = isSecured,
+                    securityType = secType,
+                    isConnected = isConn
+                )
+            }
+        }
     }
+
+    if (!active.isNullOrBlank()) {
+        val existing = entriesBySsid[active]
+        val liveRssi = connInfo?.rssi?.takeIf { it in -127..-1 }
+        val liveFreq = connInfo?.frequency?.takeIf { it in 2400..7200 }
+        if (existing == null) {
+            entriesBySsid[active] = QuickWifiEntry(
+                ssid = active,
+                rssi = liveRssi,
+                frequencyMhz = liveFreq,
+                isConnected = true
+            )
+        } else {
+            entriesBySsid[active] = existing.copy(
+                rssi = liveRssi ?: existing.rssi,
+                frequencyMhz = liveFreq ?: existing.frequencyMhz,
+                isConnected = true
+            )
+        }
+    }
+
+    entriesBySsid.values.sortedWith(
+        compareByDescending<QuickWifiEntry> { it.isConnected }
+            .thenByDescending { it.rssi ?: Int.MIN_VALUE }
+            .thenBy { it.ssid.lowercase(Locale.US) }
+    )
 }
 
-private suspend fun readConnectedWifiSsid(): String? = null
+@Suppress("DEPRECATION")
+@android.annotation.SuppressLint("MissingPermission")
+private suspend fun readConnectedWifiSsid(): String? = withContext(Dispatchers.IO) {
+    if (!com.android.azenithspace.AZenithSpaceApp.isInitialized()) return@withContext null
+    val wm = com.android.azenithspace.AZenithSpaceApp.appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    runCatching {
+        wm?.connectionInfo?.ssid?.trim()?.removeSurrounding("\"")
+            ?.takeIf { it.isNotBlank() && it != "<unknown ssid>" && it != "0x" }
+    }.getOrNull()
+}
 
 private suspend fun connectWifiEntry(entry: QuickWifiEntry) {
     // Switching Wi-Fi networks requires system Wi-Fi settings panel in non-root mode.
@@ -146,7 +217,7 @@ private suspend fun loadPairedBluetoothEntries(
     inputDevices: List<QuickInputDevice>
 ): List<QuickBtDeviceEntry> = withContext(Dispatchers.IO) {
     val bonded = loadBondedBluetoothDevices(bluetoothManager)
-    val connectedMacs = loadConnectedBluetoothMacs()
+    val connectedMacs = loadConnectedBluetoothMacs(bluetoothManager)
 
     val entries = bonded.map { dev ->
         val connectedByMac = connectedMacs.contains(dev.mac)

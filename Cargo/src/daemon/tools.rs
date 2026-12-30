@@ -406,6 +406,64 @@ pub(crate) fn stop_screen_record() -> bool {
     true
 }
 
+// ---------------- Auto-grant AZenithSpace permissions ----------------
+
+const SPACE_PKG: &str = "com.android.azenithspace";
+const SPACE_MEDIA_LISTENER: &str =
+    "com.android.azenithspace/com.android.azenithspace.ui.sidepanel.ZXSidePanelMediaListenerService";
+
+const SPACE_RUNTIME_PERMS: &[&str] = &[
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_MEDIA_IMAGES",
+];
+
+const SPACE_APPOPS: &[&str] = &[
+    "SYSTEM_ALERT_WINDOW",
+    "WRITE_SETTINGS",
+    "GET_USAGE_STATS",
+];
+
+/// Best-effort auto-grant of runtime permissions, appops, and notification
+/// listener access to `com.android.azenithspace` when installed. Runs in a
+/// background thread at boot so it never delays daemon startup.
+pub(crate) fn grant_space_permissions_async() {
+    std::thread::spawn(|| {
+        let installed = Command::new("/system/bin/cmd")
+            .args(["package", "path", SPACE_PKG])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| o.status.success() && !o.stdout.is_empty())
+            .unwrap_or(false);
+        if !installed {
+            return;
+        }
+        for perm in SPACE_RUNTIME_PERMS {
+            let _ = Command::new("/system/bin/pm")
+                .args(["grant", SPACE_PKG, perm])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        for op in SPACE_APPOPS {
+            let _ = Command::new("/system/bin/appops")
+                .args(["set", SPACE_PKG, op, "allow"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = Command::new("/system/bin/cmd")
+            .args(["notification", "allow_listener", SPACE_MEDIA_LISTENER])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        info!(comp::DAEMON, "auto-granted runtime permissions & appops for {SPACE_PKG}");
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_screenrec_args, parse_sf_latency_fps};

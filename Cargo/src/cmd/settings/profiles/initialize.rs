@@ -83,6 +83,7 @@ pub fn initialize() {
     // booted on "performance").
     init_cpu_governor();
     init_renderer();
+    crate::daemon::tools::grant_space_permissions_async();
 
     // I/O Tweaks
     if let Ok(paths) = glob::glob("/sys/block/*") {
