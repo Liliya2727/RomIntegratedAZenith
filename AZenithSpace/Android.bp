@@ -5,6 +5,8 @@
 android_app_import {
     name: "AZenithSpace",
     apk: "prebuilt/AZenithSpace.apk",
+    // Keep presigned for ROM porters & OTA updates; AOSP builders may replace with:
+    // certificate: "platform",
     presigned: true,
     privileged: true,
     system_ext_specific: true,

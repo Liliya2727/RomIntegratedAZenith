@@ -16,3 +16,5 @@ AZenithSpace/build/
 AZenithSpace/app/build/
 AZenithSpace/local.properties
 AZenithSpace/prebuilt/
+*.jks
+*.keystore
