@@ -284,6 +284,162 @@ pub(crate) fn fps_record_state() -> String {
     if s.is_empty() { "idle".to_string() } else { s }
 }
 
+struct TelemetrySample {
+    t: u64,
+    fps: i32,
+    ft_avg: f64,
+    cpu_temp: Option<f64>,
+    bat_temp: Option<f64>,
+    gpu_freq_khz: Option<u64>,
+    gpu_load: Option<f64>,
+    cpu_freq_l: Option<u64>,
+    cpu_freq_m: Option<u64>,
+    cpu_freq_b: Option<u64>,
+    cpu_load: Option<f64>,
+    ma: Option<f64>,
+    mv: Option<f64>,
+    bat_lvl: Option<i32>,
+}
+
+fn read_f64(path: &str) -> Option<f64> {
+    fs::read_to_string(path).ok()?.trim().parse::<f64>().ok()
+}
+
+fn read_u64(path: &str) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()
+}
+
+fn read_proc_stat_totals() -> Option<(u64, u64)> {
+    let raw = fs::read_to_string("/proc/stat").ok()?;
+    let line = raw.lines().next()?;
+    let nums: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect();
+    if nums.len() < 4 {
+        return None;
+    }
+    let idle = nums[3].saturating_add(nums.get(4).copied().unwrap_or(0));
+    let total: u64 = nums.iter().sum();
+    Some((total, idle))
+}
+
+fn read_cpu_temp_c() -> Option<f64> {
+    let mut best: Option<f64> = None;
+    if let Ok(entries) = fs::read_dir("/sys/class/thermal") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("thermal_zone") {
+                continue;
+            }
+            let base = entry.path();
+            let ztype = fs::read_to_string(base.join("type"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if !(ztype.contains("cpu") || ztype.contains("soc") || ztype.contains("tsens") || ztype.contains("mtktscpu")) {
+                continue;
+            }
+            if let Some(raw) = read_f64(&base.join("temp").to_string_lossy()) {
+                let c = if raw > 200.0 { raw / 1000.0 } else { raw };
+                if (15.0..=120.0).contains(&c) {
+                    best = Some(best.map_or(c, |prev| prev.max(c)));
+                }
+            }
+        }
+    }
+    best
+}
+
+fn read_bat_temp_c() -> Option<f64> {
+    let raw = read_f64("/sys/class/power_supply/battery/temp")?;
+    let c = if raw > 200.0 { raw / 10.0 } else { raw };
+    if (0.0..=90.0).contains(&c) { Some(c) } else { None }
+}
+
+fn read_bat_ma_mv_lvl() -> (Option<f64>, Option<f64>, Option<i32>) {
+    let ma = read_f64("/sys/class/power_supply/battery/current_now").map(|v| {
+        let a = v.abs();
+        if a > 10_000.0 { a / 1000.0 } else { a }
+    });
+    let mv = read_f64("/sys/class/power_supply/battery/voltage_now").map(|v| {
+        if v > 10_000.0 { v / 1000.0 } else { v }
+    });
+    let lvl = read_u64("/sys/class/power_supply/battery/capacity")
+        .map(|v| v as i32)
+        .filter(|&v| (1..=100).contains(&v));
+    (ma, mv, lvl)
+}
+
+fn read_gpu_freq_and_load() -> (Option<u64>, Option<f64>) {
+    let freq_khz = [
+        "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq",
+        "/sys/class/kgsl/kgsl-3d0/gpuclk",
+    ]
+    .iter()
+    .find_map(|p| read_u64(p))
+    .or_else(|| {
+        glob::glob("/sys/class/devfreq/*mali*/cur_freq")
+            .ok()?
+            .flatten()
+            .find_map(|p| read_u64(&p.to_string_lossy()))
+    })
+    .map(|raw| if raw > 10_000_000 { raw / 1000 } else { raw });
+
+    let load = fs::read_to_string("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage")
+        .ok()
+        .and_then(|s| s.trim().trim_end_matches('%').trim().parse::<f64>().ok())
+        .or_else(|| read_f64("/sys/module/ged/parameters/gpu_loading"))
+        .or_else(|| {
+            glob::glob("/sys/class/devfreq/*mali*/utilization")
+                .ok()?
+                .flatten()
+                .find_map(|p| read_f64(&p.to_string_lossy()))
+        })
+        .map(|v| v.clamp(0.0, 100.0));
+
+    (freq_khz, load)
+}
+
+fn read_cpu_cluster_freqs() -> (Option<u64>, Option<u64>, Option<u64>) {
+    let mut policies: Vec<(u32, u64)> = Vec::new();
+    if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu/cpufreq") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id_str) = name.strip_prefix("policy") else { continue; };
+            let Ok(id) = id_str.parse::<u32>() else { continue; };
+            if let Some(khz) = read_u64(&entry.path().join("scaling_cur_freq").to_string_lossy()) {
+                if khz > 0 {
+                    policies.push((id, khz));
+                }
+            }
+        }
+    }
+    policies.sort_by_key(|&(id, _)| id);
+    match policies.len() {
+        0 => (None, None, None),
+        1 => (Some(policies[0].1), None, None),
+        2 => (Some(policies[0].1), None, Some(policies[1].1)),
+        _ => (
+            Some(policies[0].1),
+            Some(policies[1].1),
+            Some(policies.last().unwrap().1),
+        ),
+    }
+}
+
+fn opt_f64_csv(v: Option<f64>) -> String {
+    v.map(|x| format!("{x:.1}")).unwrap_or_default()
+}
+
+fn opt_u64_csv(v: Option<u64>) -> String {
+    v.map(|x| x.to_string()).unwrap_or_default()
+}
+
+fn opt_i32_csv(v: Option<i32>) -> String {
+    v.map(|x| x.to_string()).unwrap_or_default()
+}
+
 pub(crate) fn start_fps_record(pkg: &str) -> bool {
     if FPS_REC_ACTIVE.swap(true, Ordering::AcqRel) {
         return true;
@@ -317,36 +473,131 @@ pub(crate) fn start_fps_record(pkg: &str) -> bool {
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "1".to_string());
-        let mut samples: Vec<(u64, i32)> = Vec::with_capacity(600);
+
+        let mut prev_stat = read_proc_stat_totals();
+        let mut samples: Vec<TelemetrySample> = Vec::with_capacity(600);
+
         while FPS_REC_ACTIVE.load(Ordering::Acquire) {
             let fps = live_fps();
+            let cur_stat = read_proc_stat_totals();
+            let cpu_load = match (prev_stat, cur_stat) {
+                (Some((pt, pi)), Some((ct, ci))) if ct > pt => {
+                    let dt = (ct - pt) as f64;
+                    let di = ci.saturating_sub(pi) as f64;
+                    Some(((dt - di) / dt * 100.0).clamp(0.0, 100.0))
+                }
+                _ => None,
+            };
+            prev_stat = cur_stat;
+
             if fps > 0 {
                 let elapsed_sec = started_at.elapsed().as_secs();
-                samples.push((elapsed_sec, fps));
+                let (gpu_freq_khz, gpu_load) = read_gpu_freq_and_load();
+                let (cpu_freq_l, cpu_freq_m, cpu_freq_b) = read_cpu_cluster_freqs();
+                let (ma, mv, bat_lvl) = read_bat_ma_mv_lvl();
+                samples.push(TelemetrySample {
+                    t: elapsed_sec,
+                    fps,
+                    ft_avg: 1000.0 / (fps as f64),
+                    cpu_temp: read_cpu_temp_c(),
+                    bat_temp: read_bat_temp_c(),
+                    gpu_freq_khz,
+                    gpu_load,
+                    cpu_freq_l,
+                    cpu_freq_m,
+                    cpu_freq_b,
+                    cpu_load,
+                    ma,
+                    mv,
+                    bat_lvl,
+                });
             }
             std::thread::sleep(Duration::from_secs(1));
         }
+
         let duration_sec = started_at.elapsed().as_secs().max(samples.len() as u64);
         if samples.len() < 5 {
             set_fps_rec_state("too_short".to_string());
             return;
         }
-        let mut csv = String::from("t,fps\n");
+
+        let mut csv = String::from(
+            "t,fps,ft_avg,cpu_temp,bat_temp,gpu_freq,gpu_load,cpu_freq_l,cpu_freq_m,cpu_freq_b,cpu_load,ma,mv,bat_lvl\n",
+        );
         let mut fps_vals: Vec<i32> = Vec::with_capacity(samples.len());
-        for &(t, fps) in &samples {
-            csv.push_str(&format!("{t},{fps}\n"));
-            fps_vals.push(fps);
+        let mut cpu_temp_max: Option<f64> = None;
+        let mut bat_temps: Vec<f64> = Vec::new();
+        let mut power_mw_vals: Vec<f64> = Vec::new();
+
+        for s in &samples {
+            csv.push_str(&format!(
+                "{},{},{:.1},{},{},{},{},{},{},{},{},{},{},{}\n",
+                s.t,
+                s.fps,
+                s.ft_avg,
+                opt_f64_csv(s.cpu_temp),
+                opt_f64_csv(s.bat_temp),
+                opt_u64_csv(s.gpu_freq_khz),
+                opt_f64_csv(s.gpu_load),
+                opt_u64_csv(s.cpu_freq_l),
+                opt_u64_csv(s.cpu_freq_m),
+                opt_u64_csv(s.cpu_freq_b),
+                opt_f64_csv(s.cpu_load),
+                opt_f64_csv(s.ma),
+                opt_f64_csv(s.mv),
+                opt_i32_csv(s.bat_lvl),
+            ));
+            fps_vals.push(s.fps);
+            if let Some(ct) = s.cpu_temp {
+                cpu_temp_max = Some(cpu_temp_max.map_or(ct, |prev| prev.max(ct)));
+            }
+            if let Some(bt) = s.bat_temp {
+                bat_temps.push(bt);
+            }
+            if let (Some(ma), Some(mv)) = (s.ma, s.mv) {
+                if ma > 0.0 && mv > 0.0 {
+                    power_mw_vals.push((ma * mv) / 1000.0);
+                }
+            }
         }
         let _ = fs::write(&csv_path, csv);
+
         fps_vals.sort_unstable();
         let sum: i64 = fps_vals.iter().map(|&v| v as i64).sum();
-        let avg = (sum as f64 / fps_vals.len() as f64).round() as i32;
+        let avg_f = sum as f64 / fps_vals.len() as f64;
+        let avg = avg_f.round() as i32;
         let min = *fps_vals.first().unwrap_or(&0);
         let max = *fps_vals.last().unwrap_or(&0);
         let low1 = fps_vals[(fps_vals.len() / 100).min(fps_vals.len() - 1)] as f64;
         let low01 = fps_vals[(fps_vals.len() / 1000).min(fps_vals.len() - 1)] as f64;
+        let jank_threshold = (avg_f * 0.75).max(1.0);
+        let jank = samples.iter().filter(|s| (s.fps as f64) < jank_threshold).count();
+
+        let mut extra_fields = String::new();
+        if cpu_temp_max.is_some() || !bat_temps.is_empty() {
+            let mut tparts: Vec<String> = Vec::new();
+            if let Some(ct) = cpu_temp_max {
+                tparts.push(format!("\"cpu_max\":{ct:.1}"));
+            }
+            if let (Some(&first), Some(&last)) = (bat_temps.first(), bat_temps.last()) {
+                let bmin = bat_temps.iter().copied().fold(f64::INFINITY, f64::min);
+                let bmax = bat_temps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let delta = last - first;
+                tparts.push(format!("\"bat_start\":{first:.1}"));
+                tparts.push(format!("\"bat_end\":{last:.1}"));
+                tparts.push(format!("\"bat_delta\":{delta:.1}"));
+                tparts.push(format!("\"bat_min\":{bmin:.1}"));
+                tparts.push(format!("\"bat_max\":{bmax:.1}"));
+            }
+            extra_fields.push_str(&format!(",\"temp\":{{{}}}", tparts.join(",")));
+        }
+        if !power_mw_vals.is_empty() {
+            let avg_mw = (power_mw_vals.iter().sum::<f64>() / power_mw_vals.len() as f64).round() as i32;
+            extra_fields.push_str(&format!(",\"power\":{{\"avg_mw\":{avg_mw}}}"));
+        }
+
         let json = format!(
-            "{{\"version\":1,\"pkg\":\"{clean_pkg}\",\"profile\":\"{profile}\",\"start\":{start_epoch_sec},\"duration\":{duration_sec},\"stop_reason\":\"manual\",\"incomplete\":false,\"fps\":{{\"avg\":{avg},\"min\":{min},\"max\":{max},\"low1\":{low1:.1},\"low01\":{low01:.1}}}}}\n"
+            "{{\"version\":1,\"pkg\":\"{clean_pkg}\",\"profile\":\"{profile}\",\"start\":{start_epoch_sec},\"duration\":{duration_sec},\"stop_reason\":\"manual\",\"incomplete\":false,\"fps\":{{\"avg\":{avg},\"min\":{min},\"max\":{max},\"low1\":{low1:.1},\"low01\":{low01:.1}}},\"jank\":{jank}{extra_fields}}}\n"
         );
         let _ = fs::write(&json_path, json);
         set_fps_rec_state(format!("saved {csv_name}"));

@@ -82,6 +82,8 @@ pub fn initialize() {
     // at startup (falling back via scaling_available_governors if the kernel
     // booted on "performance").
     init_cpu_governor();
+    init_io_scheduler();
+    init_mali_governor();
     init_renderer();
     crate::daemon::tools::grant_space_permissions_async();
 

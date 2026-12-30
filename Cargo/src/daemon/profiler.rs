@@ -28,8 +28,100 @@ const SCREEN_OFF_GRACE: Duration = Duration::from_secs(10);
 
 static CUR: Mutex<u8> = Mutex::new(0); // 0 = nothing applied yet
 static AUTO_MODE: AtomicBool = AtomicBool::new(true); // false = manual profile lock
+static GLOBAL_DND_ACTIVE: AtomicBool = AtomicBool::new(false); // tracks auto-DND enabled by profiler
 static GRACE: Mutex<Option<Instant>> = Mutex::new(None); // screen-off grace period
 static TX: Mutex<Option<mpsc::Sender<u8>>> = Mutex::new(None); // profile worker
+
+fn drop_foreground_immediate() -> bool {
+    crate::common::prop::getprop("persist.sys.azenithIntg.dropforeground") == "1"
+}
+
+fn boost_game_priority(pids: &BTreeSet<i32>) {
+    if crate::common::prop::getprop("persist.sys.azenithConfIntg.iosched") != "1" || pids.is_empty() {
+        return;
+    }
+    let pids_vec: Vec<i32> = pids.iter().copied().collect();
+    std::thread::spawn(move || {
+        // IOPRIO_WHO_PROCESS = 1, IOPRIO_CLASS_BE = 2, prio = 0 (highest best-effort)
+        const IOPRIO_WHO_PROCESS: libc::c_int = 1;
+        const IOPRIO_BE_HIGH: libc::c_int = (2 << 13) | 0;
+        let mut boosted = 0usize;
+        for pid in pids_vec {
+            if pid <= 0 { continue; }
+            unsafe {
+                if libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, -10) == 0 {
+                    boosted += 1;
+                }
+                let _ = libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, pid, IOPRIO_BE_HIGH);
+            }
+        }
+        if boosted > 0 {
+            info!(comp::PROFILER, "app_priority: boosted nice=-10 & ionice=BE:0 for {boosted} pid(s)");
+        }
+    });
+}
+
+fn preload_game_pages(pids: &BTreeSet<i32>) {
+    if crate::common::prop::getprop("persist.sys.azenithConfIntg.APreload") != "1" || pids.is_empty() {
+        return;
+    }
+    let pid = match pids.iter().next().copied() {
+        Some(p) if p > 0 => p,
+        _ => return,
+    };
+    std::thread::spawn(move || {
+        let Ok(maps) = fs::read_to_string(format!("/proc/{pid}/maps")) else {
+            return;
+        };
+        let mut files = BTreeSet::new();
+        for line in maps.lines() {
+            let Some(path) = line.split_whitespace().nth(5) else { continue; };
+            if !path.starts_with("/data/app/") {
+                continue;
+            }
+            if path.ends_with(".apk") || path.ends_with(".so") || path.ends_with(".odex") || path.ends_with(".vdex") {
+                files.insert(path.to_string());
+                if files.len() >= 64 {
+                    break;
+                }
+            }
+        }
+        let mut warmed = 0usize;
+        for path in files {
+            if let Ok(file) = fs::File::open(&path) {
+                use std::os::unix::io::AsRawFd;
+                unsafe {
+                    if libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_WILLNEED) == 0 {
+                        warmed += 1;
+                    }
+                }
+            }
+        }
+        if warmed > 0 {
+            info!(comp::PROFILER, "app_preload: warmed page cache for {warmed} mapped file(s) of pid={pid}");
+        }
+    });
+}
+
+fn sync_global_dnd(entering_perf: bool, active_pkg: Option<&str>) {
+    if entering_perf {
+        let perapp_handles = active_pkg.is_some_and(crate::daemon::perapp::has_dnd_override);
+        if !perapp_handles
+            && crate::common::prop::getprop("persist.sys.azenithConfIntg.dnd") == "1"
+            && !GLOBAL_DND_ACTIVE.swap(true, Ordering::AcqRel)
+        {
+            std::thread::spawn(|| {
+                crate::cmd::utility::set_dnd(true);
+                info!(comp::PROFILER, "auto-dnd: enabled for gaming session");
+            });
+        }
+    } else if GLOBAL_DND_ACTIVE.swap(false, Ordering::AcqRel) {
+        std::thread::spawn(|| {
+            crate::cmd::utility::set_dnd(false);
+            info!(comp::PROFILER, "auto-dnd: disabled on leaving performance mode");
+        });
+    }
+}
 
 /// Returns true when `persist.sys.azenithIntg.disabletweak` is "1".
 /// When disabled, the profile mode is still decided and written to
@@ -183,11 +275,17 @@ fn apply(mode: u8, active: &Option<(String, BTreeSet<i32>)>, why: &str) {
     };
     info!(comp::PROFILER, "profile: [{}] -> [{}] ({why})", mode_name(from), mode_name(mode));
     if mode == MODE_PERF {
-        if let Some((pkg, _)) = active {
+        if let Some((pkg, pids)) = active {
             crate::daemon::perapp::apply_for_game(pkg);
+            sync_global_dnd(true, Some(pkg.as_str()));
+            boost_game_priority(pids);
+            preload_game_pages(pids);
+        } else {
+            sync_global_dnd(true, None);
         }
     } else {
         crate::daemon::perapp::restore_active();
+        sync_global_dnd(false, None);
     }
     write_gameinfo(active);
     write_atomic(PROFILE_FILE, &format!("{mode}\n"));
@@ -263,9 +361,10 @@ pub(crate) fn checkup(active: &Option<(String, BTreeSet<i32>)>, why: &str) {
         MODE_BALANCED
     };
 
-    // Screen off while a game is running: keep performance for 10s (grace period).
+    // Screen off while a game is running: keep performance for 10s (grace period),
+    // unless `persist.sys.azenithIntg.dropforeground` is "1" (immediate drop).
     let mut grace = GRACE.lock().unwrap_or_else(|e| e.into_inner());
-    if cur == MODE_PERF && want != MODE_PERF && active.is_some() && screen_off {
+    if cur == MODE_PERF && want != MODE_PERF && active.is_some() && screen_off && !drop_foreground_immediate() {
         match *grace {
             None => {
                 *grace = Some(Instant::now());

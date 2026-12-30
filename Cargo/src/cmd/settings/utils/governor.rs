@@ -23,7 +23,7 @@
 use std::fs;
 
 use crate::cmd::settings::utils::common_chmod as chmod;
-use crate::cmd::settings::utils::{getprop, log_info};
+use crate::cmd::settings::utils::{getprop, log_info, write_lock, write_unlock};
 use crate::common::cpugov;
 use crate::common::log::{comp, warn};
 
@@ -274,6 +274,208 @@ pub(crate) fn init_renderer() {
     setrender(&renderer);
 }
 
+// ---------------- I/O Scheduler (per-profile) ----------------
+
+const IO_SCHED_BASELINE_FILE: &str = "default_io_sched";
+const MALI_GOV_BASELINE_FILE: &str = "default_mali_gov";
+
+/// Extract the active token inside `[...]` from a kernel `/sys/block/*/queue/scheduler` line,
+/// e.g. `"none [mq-deadline] kyber bfq"` -> `Some("mq-deadline")`.
+pub(crate) fn parse_active_io_scheduler(raw: &str) -> Option<String> {
+    let start = raw.find('[')?;
+    let end = raw[start + 1..].find(']')?;
+    let sched = raw[start + 1..start + 1 + end].trim();
+    if sched.is_empty() { None } else { Some(sched.to_string()) }
+}
+
+fn block_scheduler_paths() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/block") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("loop") || name.starts_with("ram") || name.starts_with("zram") {
+                continue;
+            }
+            let sched_path = format!("/sys/block/{name}/queue/scheduler");
+            if std::path::Path::new(&sched_path).exists() {
+                out.push(sched_path);
+            }
+        }
+    }
+    out
+}
+
+fn saved_baseline_file(filename: &str) -> String {
+    let path = format!("{}/{filename}", crate::common::paths::API_DIR);
+    std::fs::read_to_string(path)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn write_baseline_file(filename: &str, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(crate::common::paths::API_DIR);
+    let path = format!("{}/{filename}", crate::common::paths::API_DIR);
+    let _ = std::fs::write(path, format!("{value}\n"));
+}
+
+fn apply_io_scheduler_value(sched: &str, lock: bool, why: &str) {
+    if sched.is_empty() || sched.eq_ignore_ascii_case("default") {
+        return;
+    }
+    let mut applied = 0usize;
+    for path in block_scheduler_paths() {
+        let avail = std::fs::read_to_string(&path).unwrap_or_default();
+        let supported = avail
+            .split_whitespace()
+            .any(|tok| tok.trim_matches(|c| c == '[' || c == ']') == sched);
+        if !supported {
+            continue;
+        }
+        if lock {
+            write_lock(sched, &path);
+        } else {
+            write_unlock(sched, &path);
+        }
+        applied += 1;
+    }
+    if applied > 0 {
+        log_info(comp::SETTINGS_PROFILE, &format!("applied io_sched={sched} blocks={applied} ({why})"));
+    }
+}
+
+pub(crate) fn init_io_scheduler() {
+    let baseline = block_scheduler_paths()
+        .into_iter()
+        .find_map(|p| std::fs::read_to_string(p).ok().and_then(|s| parse_active_io_scheduler(&s)))
+        .unwrap_or_default();
+    if !baseline.is_empty() {
+        write_baseline_file(IO_SCHED_BASELINE_FILE, &baseline);
+        crate::common::prop::setprop("persist.sys.azenithIntg.default_balanced_IO", &baseline);
+    }
+    let custom = getprop("persist.sys.azenithIntg.custom_default_balanced_IO");
+    if !custom.is_empty() {
+        apply_io_scheduler_value(&custom, false, "custom default I/O scheduler");
+    }
+}
+
+pub(crate) fn apply_balanced_io() {
+    let custom = getprop("persist.sys.azenithIntg.custom_default_balanced_IO");
+    if !custom.is_empty() {
+        apply_io_scheduler_value(&custom, false, "custom balanced I/O");
+        return;
+    }
+    let baseline = saved_baseline_file(IO_SCHED_BASELINE_FILE);
+    if !baseline.is_empty() {
+        apply_io_scheduler_value(&baseline, false, "baseline balanced I/O");
+    }
+}
+
+pub(crate) fn apply_performance_io() {
+    let custom = getprop("persist.sys.azenithIntg.custom_performance_IO");
+    if !custom.is_empty() {
+        apply_io_scheduler_value(&custom, true, "custom performance I/O");
+    }
+}
+
+pub(crate) fn apply_powersave_io() {
+    let custom = getprop("persist.sys.azenithIntg.custom_powersave_IO");
+    if !custom.is_empty() {
+        apply_io_scheduler_value(&custom, true, "custom powersave I/O");
+    }
+}
+
+// ---------------- Mali GPU Governor (per-profile) ----------------
+
+fn mali_governor_paths() -> Vec<String> {
+    let mut out = Vec::new();
+    for pattern in [
+        "/sys/class/devfreq/*mali*/governor",
+        "/sys/devices/platform/*mali*/devfreq/*/governor",
+        "/sys/devices/platform/soc/*mali*/devfreq/*/governor",
+    ] {
+        if let Ok(paths) = glob::glob(pattern) {
+            for p in paths.flatten() {
+                if let Some(s) = p.to_str() {
+                    let s = s.to_string();
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn apply_mali_gov_value(gov: &str, lock: bool, why: &str) {
+    if gov.is_empty() || gov.eq_ignore_ascii_case("default") {
+        return;
+    }
+    let mut applied = 0usize;
+    for path in mali_governor_paths() {
+        let avail_path = path.replace("/governor", "/available_governors");
+        if let Ok(avail) = std::fs::read_to_string(&avail_path) {
+            if !avail.split_whitespace().any(|g| g == gov) {
+                continue;
+            }
+        }
+        if lock {
+            write_lock(gov, &path);
+        } else {
+            write_unlock(gov, &path);
+        }
+        applied += 1;
+    }
+    if applied > 0 {
+        log_info(comp::SETTINGS_PROFILE, &format!("applied mali_gov={gov} nodes={applied} ({why})"));
+    }
+}
+
+pub(crate) fn init_mali_governor() {
+    let baseline = mali_governor_paths()
+        .into_iter()
+        .find_map(|p| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+    if !baseline.is_empty() {
+        write_baseline_file(MALI_GOV_BASELINE_FILE, &baseline);
+        crate::common::prop::setprop("persist.sys.azenithIntg.default_maligpu_gov", &baseline);
+    }
+    let custom = getprop("persist.sys.azenithIntg.custom_default_maligpu_gov");
+    if !custom.is_empty() {
+        apply_mali_gov_value(&custom, false, "custom default Mali governor");
+    }
+}
+
+pub(crate) fn apply_balanced_mali_gov() {
+    let custom = getprop("persist.sys.azenithIntg.custom_default_maligpu_gov");
+    if !custom.is_empty() {
+        apply_mali_gov_value(&custom, false, "custom balanced Mali governor");
+        return;
+    }
+    let baseline = saved_baseline_file(MALI_GOV_BASELINE_FILE);
+    if !baseline.is_empty() {
+        apply_mali_gov_value(&baseline, false, "baseline balanced Mali governor");
+    }
+}
+
+pub(crate) fn apply_performance_mali_gov() {
+    let custom = getprop("persist.sys.azenithIntg.custom_performance_maligpu_gov");
+    if !custom.is_empty() {
+        apply_mali_gov_value(&custom, true, "custom performance Mali governor");
+    }
+}
+
+pub(crate) fn apply_powersave_mali_gov() {
+    let custom = getprop("persist.sys.azenithIntg.custom_powersave_maligpu_gov");
+    if !custom.is_empty() {
+        apply_mali_gov_value(&custom, true, "custom powersave Mali governor");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,5 +498,15 @@ mod tests {
         assert_eq!(resolve_baseline("schedutil", avail).as_deref(), Some("schedutil"));
         assert_eq!(resolve_baseline("performance", avail).as_deref(), Some("walt"));
         assert_eq!(resolve_baseline("powersave", avail).as_deref(), Some("walt"));
+    }
+
+    #[test]
+    fn parses_active_bracketed_io_scheduler() {
+        assert_eq!(
+            parse_active_io_scheduler("none [mq-deadline] kyber bfq\n").as_deref(),
+            Some("mq-deadline")
+        );
+        assert_eq!(parse_active_io_scheduler("[none]").as_deref(), Some("none"));
+        assert_eq!(parse_active_io_scheduler("none kyber"), None);
     }
 }

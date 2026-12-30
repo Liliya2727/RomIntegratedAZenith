@@ -33,8 +33,10 @@ const TWEAKS: CommonTweaks = CommonTweaks {
 };
 
 pub fn eco_mode() {
-    // 2. Governor: save the baseline once, then switch to powersave
+    // 2. Governor, I/O scheduler & Mali GPU governor
     apply_powersave_governor();
+    apply_powersave_io();
+    apply_powersave_mali_gov();
 
     // 4. CPU frequency (max capped to mid-freq inside setfreq/setfreqppm)
     apply_cpu_freq(CpuFreqMode::Normal);

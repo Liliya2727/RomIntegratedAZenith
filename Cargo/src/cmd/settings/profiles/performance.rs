@@ -41,8 +41,10 @@ const TWEAKS: CommonTweaks = CommonTweaks {
 pub fn performance_profile() {
     let lite_mode = get_litemode();
 
-    // 2. Governor: refresh baseline if non-mode, then switch (respecting lite_mode)
+    // 2. Governor, I/O scheduler & Mali GPU governor
     apply_performance_governor(lite_mode);
+    apply_performance_io();
+    apply_performance_mali_gov();
 
     // 4. CPU frequency
     apply_cpu_freq(CpuFreqMode::MaxAvailable);

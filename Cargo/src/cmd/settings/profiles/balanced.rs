@@ -39,8 +39,10 @@ const TWEAKS: CommonTweaks = CommonTweaks {
 };
 
 pub fn balanced_profile() {
-    // 2. Governor: back to the saved baseline (or custom_default_cpu_gov)
+    // 2. Governor, I/O scheduler & Mali GPU governor: back to baseline / custom
     apply_balanced_governor();
+    apply_balanced_io();
+    apply_balanced_mali_gov();
 
     // 4. CPU frequency
     apply_cpu_freq(CpuFreqMode::Normal);

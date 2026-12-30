@@ -173,6 +173,11 @@ pub(crate) fn get_kv(pkg: &str) -> String {
     map.get(pkg).map(AppOverride::to_kv_string).unwrap_or_default()
 }
 
+pub(crate) fn has_dnd_override(pkg: &str) -> bool {
+    let map = store().lock().unwrap_or_else(|e| e.into_inner());
+    map.get(pkg).is_some_and(|ov| ov.dnd_on_gaming != "default")
+}
+
 pub(crate) fn get_override(pkg: &str) -> Option<AppOverride> {
     let map = store().lock().unwrap_or_else(|e| e.into_inner());
     map.get(pkg).cloned()
