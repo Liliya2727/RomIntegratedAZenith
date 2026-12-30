@@ -72,5 +72,24 @@
             android:name=".RefreshRateReceiver"
             android:exported="false" />
 
+        <service
+            android:name=".ui.sidepanel.ZXSidePanelService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Game Space in-game overlay and floating windows" />
+        </service>
+
+        <service
+            android:name=".ui.sidepanel.ZXSidePanelMediaListenerService"
+            android:exported="true"
+            android:label="AZenith Now Playing"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
     </application>
 </manifest>
