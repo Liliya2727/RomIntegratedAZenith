@@ -17,7 +17,6 @@
 package com.android.azenithspace.ui.component
 
 import android.content.res.Configuration
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -25,9 +24,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
-import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
@@ -68,14 +65,7 @@ fun navBarEndClearance(): Dp {
     val endInset = WindowInsets.systemBars.union(WindowInsets.displayCutout)
         .asPaddingValues()
         .calculateEndPadding(LocalLayoutDirection.current)
-    val target = (if (NavDockState.expanded) NAV_DOCK_WIDTH else NAV_DOCK_HANDLE_WIDTH) + endInset
-    val isCurrent = LocalIsCurrentPagerPage.current
-    val animated by animateDpAsState(
-        targetValue = target,
-        animationSpec = MotionScheme.expressive().defaultSpatialSpec(),
-        label = "navEndClearance"
-    )
-    return (if (isCurrent) animated else target) + NAV_DOCK_PAGE_MARGIN
+    return endInset + NAV_DOCK_PAGE_MARGIN
 }
 
 /**
