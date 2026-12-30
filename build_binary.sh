@@ -103,20 +103,20 @@ else
 			die "Rust target $TARGET is not installed; run: rustup target add $TARGET"
 	fi
 
-	[ "$HOST" = "$TARGET" ] ||
-		die "cannot target $TARGET from host $HOST without cargo-ndk/NDK; install cargo-ndk and the NDK, or build on Termux"
-
-	# Cargo/.cargo/config.toml asks for the API-34 clang wrapper. Termux ships
-	# an API-24 wrapper instead; use it for local builds when the exact one is
-	# unavailable (the daemon still targets Android 34+ at runtime).
-	if ! command -v aarch64-linux-android34-clang >/dev/null 2>&1; then
-		if command -v aarch64-linux-android-clang >/dev/null 2>&1; then
-			warn "aarch64-linux-android34-clang not found; falling back to aarch64-linux-android-clang (Termux)"
-			CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android-clang
-			export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER
-		else
-			die "no Android clang linker found; install the NDK or Termux's aarch64-linux-android-clang"
-		fi
+	# Cargo/.cargo/config.toml asks for the API-34 clang wrapper. When NDK's
+	# llvm/prebuilt/.../bin is on PATH we can cross-compile directly without
+	# cargo-ndk. Termux ships an API-24 wrapper instead; fall back to it on
+	# native aarch64 hosts.
+	if command -v aarch64-linux-android34-clang >/dev/null 2>&1; then
+		CC_aarch64_linux_android=aarch64-linux-android34-clang
+		AR_aarch64_linux_android=llvm-ar
+		export CC_aarch64_linux_android AR_aarch64_linux_android
+	elif [ "$HOST" = "$TARGET" ] && command -v aarch64-linux-android-clang >/dev/null 2>&1; then
+		warn "aarch64-linux-android34-clang not found; falling back to aarch64-linux-android-clang (Termux)"
+		CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android-clang
+		export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER
+	else
+		die "no Android clang linker found; add the NDK llvm/bin to PATH, install cargo-ndk, or build on Termux"
 	fi
 fi
 
