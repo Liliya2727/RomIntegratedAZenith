@@ -278,7 +278,7 @@ pub(crate) fn parse_sf_rr_modes(sf_out: &str) -> Vec<(i32, i32)> {
             }
 
             let mut hz: Option<i32> = None;
-            for pat in ["vsyncRate=", "refreshRate=", "Hz="] {
+            for pat in ["vsyncRate=", "refreshRate=", "fps=", "Hz="] {
                 if let Some(vp) = span.find(pat) {
                     if let Some(first) = span[vp + pat.len()..].split_whitespace().next() {
                         if let Ok(h) = first.parse::<f32>() {
@@ -360,10 +360,66 @@ pub(crate) fn select_rr_mode_id(modes: &[(i32, i32)], target_fps: i32) -> Option
     fallback.map(|(id, _)| id)
 }
 
+fn dump_surfaceflinger() -> Option<String> {
+    rbinder::dump_service("SurfaceFlinger", &[]).or_else(|| {
+        std::process::Command::new("/system/bin/dumpsys")
+            .arg("SurfaceFlinger")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    })
+}
+
+fn call_sf_set_active_config(mode_id: i32) -> bool {
+    let binder_ok = rbinder::service_try("SurfaceFlinger", 5)
+        .and_then(|sf| {
+            rbinder::transact("SurfaceFlinger", &sf, SF_TX_SET_ACTIVE_CONFIG, |p| {
+                let _ = p.write_i32(mode_id);
+            })
+        })
+        .is_some();
+    if binder_ok {
+        return true;
+    }
+    std::process::Command::new("/system/bin/service")
+        .args(["call", "SurfaceFlinger", "1035", "i32", &mode_id.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn apply_settings_refresh_rate(target_fps: i32) -> bool {
+    let mut any_ok = false;
+    let keys = ["min_refresh_rate", "peak_refresh_rate", "user_refresh_rate"];
+    for key in keys {
+        let mut cmd = std::process::Command::new("/system/bin/settings");
+        if target_fps <= 0 {
+            cmd.args(["delete", "system", key]);
+        } else {
+            cmd.args(["put", "system", key, &format!("{target_fps}.0")]);
+        }
+        if cmd
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            any_ok = true;
+        }
+    }
+    any_ok
+}
+
 /// Return supported refresh-rate modes for the active display resolution as a
 /// compact JSON array (`[{"id":0,"hz":120},...]`), or `"[]"` if unavailable.
 pub(crate) fn refresh_rate_modes_json() -> String {
-    let Some(sf_out) = rbinder::dump_service("SurfaceFlinger", &[]) else {
+    let Some(sf_out) = dump_surfaceflinger() else {
         return "[]".to_string();
     };
     let modes = parse_sf_rr_modes(&sf_out);
@@ -378,31 +434,47 @@ pub(crate) fn refresh_rate_modes_json() -> String {
     json
 }
 
-/// Switch the active display refresh rate directly via SurfaceFlinger binder
-/// transaction `1035` (`setActiveConfig`), filtered by the active resolution.
+/// Switch the active display refresh rate via SurfaceFlinger `1035` (`setActiveConfig`)
+/// AND `settings put system {min,peak,user}_refresh_rate` so Android 12–16's
+/// `DisplayModeDirector` does not override the lock. Pass `0` to reset to Auto.
 pub(crate) fn set_refresh_rate(target_fps: i32) -> bool {
-    if target_fps <= 0 {
+    if target_fps < 0 {
         return false;
     }
-    let Some(sf_out) = rbinder::dump_service("SurfaceFlinger", &[]) else {
-        return false;
-    };
-    let modes = parse_sf_rr_modes(&sf_out);
-    let Some(target_id) = select_rr_mode_id(&modes, target_fps) else {
-        warn!(comp::STATUS, "set_refresh_rate: no matching mode for {target_fps}Hz (modes={modes:?})");
-        return false;
-    };
-    let Some(sf) = rbinder::service_try("SurfaceFlinger", 5) else {
-        return false;
-    };
-    let ok = rbinder::transact("SurfaceFlinger", &sf, SF_TX_SET_ACTIVE_CONFIG, |p| {
-        let _ = p.write_i32(target_id);
-    })
-    .is_some();
-    if ok {
-        info!(comp::STATUS, "set_refresh_rate: applied {target_fps}Hz via direct binder (SF id={target_id})");
+    if target_fps == 0 {
+        let sf_ok = call_sf_set_active_config(-1);
+        let settings_ok = apply_settings_refresh_rate(0);
+        info!(comp::STATUS, "set_refresh_rate: reset to auto (sf={sf_ok}, settings={settings_ok})");
+        return sf_ok || settings_ok;
     }
-    ok
+
+    let sf_ok = dump_surfaceflinger()
+        .and_then(|sf_out| {
+            let modes = parse_sf_rr_modes(&sf_out);
+            let id = select_rr_mode_id(&modes, target_fps);
+            if id.is_none() {
+                warn!(comp::STATUS, "set_refresh_rate: no matching SF mode for {target_fps}Hz (modes={modes:?})");
+            }
+            id
+        })
+        .map(call_sf_set_active_config)
+        .unwrap_or(false);
+
+    let settings_ok = apply_settings_refresh_rate(target_fps);
+    let rate_str = target_fps.to_string();
+    crate::common::prop::setprop("persist.vendor.display.refresh_rate", &rate_str);
+    crate::common::prop::setprop("persist.sys.display.refresh_rate", &rate_str);
+
+    if sf_ok || settings_ok {
+        info!(
+            comp::STATUS,
+            "set_refresh_rate: applied {target_fps}Hz (sf={sf_ok}, settings={settings_ok})"
+        );
+        true
+    } else {
+        warn!(comp::STATUS, "set_refresh_rate: failed to apply {target_fps}Hz");
+        false
+    }
 }
 
 #[cfg(test)]

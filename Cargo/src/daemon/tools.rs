@@ -47,6 +47,8 @@ struct FpsCache {
     sampled_at: Option<Instant>,
     cached_pkg: String,
     cached_layer: String,
+    timestats_enabled: bool,
+    prev_total_frames: Option<(u64, Instant)>,
 }
 
 static FPS_CACHE: Mutex<FpsCache> = Mutex::new(FpsCache {
@@ -54,7 +56,71 @@ static FPS_CACHE: Mutex<FpsCache> = Mutex::new(FpsCache {
     sampled_at: None,
     cached_pkg: String::new(),
     cached_layer: String::new(),
+    timestats_enabled: false,
+    prev_total_frames: None,
 });
+
+/// Parse cumulative `totalFrames = <N>` from `SurfaceFlinger --timestats -dump`.
+pub(crate) fn parse_sf_timestats_total_frames(raw: &str) -> Option<u64> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("totalFrames = ") {
+            if let Ok(n) = rest.trim().parse::<u64>() {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+fn dump_sf_timestats(args: &[&str]) -> Option<String> {
+    crate::daemon::rbinder::dump_service("SurfaceFlinger", args).or_else(|| {
+        let mut cmd_args = Vec::with_capacity(args.len() + 1);
+        cmd_args.push("SurfaceFlinger");
+        cmd_args.extend_from_slice(args);
+        Command::new("/system/bin/dumpsys")
+            .args(&cmd_args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    })
+}
+
+fn sample_sf_timestats_fps() -> Option<i32> {
+    let need_enable = {
+        let cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        !cache.timestats_enabled
+    };
+    if need_enable {
+        let _ = dump_sf_timestats(&["--timestats", "-enable"]);
+        let mut cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.timestats_enabled = true;
+    }
+
+    let raw = dump_sf_timestats(&["--timestats", "-dump"])?;
+    let total = parse_sf_timestats_total_frames(&raw)?;
+    let now = Instant::now();
+
+    let mut cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = cache.prev_total_frames.replace((total, now));
+    let Some((prev_frames, prev_at)) = prev else {
+        return None;
+    };
+    if total < prev_frames {
+        // Counter reset
+        return None;
+    }
+    let dt = now.duration_since(prev_at).as_secs_f64();
+    if dt < 0.15 {
+        return Some(cache.last_fps);
+    }
+    let df = (total - prev_frames) as f64;
+    let fps = (df / dt).round() as i32;
+    Some(fps.clamp(0, 240))
+}
 
 /// Parse `dumpsys SurfaceFlinger --latency <layer>` output into an integer FPS.
 ///
@@ -184,17 +250,28 @@ pub(crate) fn parse_gfxinfo_fps(raw: &str) -> i32 {
     ((frames * 1_000_000_000.0 / span_ns as f64).round() as i32).clamp(0, 240)
 }
 
-/// On-demand Live FPS reading for the active foreground game/app (cached 800ms).
-/// Uses `dumpsys SurfaceFlinger --latency <layer>` first, falling back to
-/// `dumpsys gfxinfo <pkg> framestats` when `--latency` yields no frames.
+/// On-demand Live FPS reading (cached 600ms).
+///
+/// Order:
+/// 1. Pure-Binder `SurfaceFlinger --timestats -dump` (`totalFrames` delta) —
+///    works on all Android 10–16 Vulkan/OpenGL/SurfaceView games without shell forks.
+/// 2. `dumpsys SurfaceFlinger --latency <layer>` for the active foreground package.
+/// 3. `dumpsys gfxinfo <pkg> framestats` fallback.
 pub(crate) fn live_fps() -> i32 {
     {
         let cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(at) = cache.sampled_at {
-            if at.elapsed() < Duration::from_millis(800) {
+            if at.elapsed() < Duration::from_millis(600) {
                 return cache.last_fps;
             }
         }
+    }
+
+    if let Some(ts_fps) = sample_sf_timestats_fps() {
+        let mut cache = FPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.last_fps = ts_fps;
+        cache.sampled_at = Some(Instant::now());
+        return ts_fps;
     }
 
     let active_pkg = crate::daemon::state::st()
@@ -771,7 +848,13 @@ pub(crate) fn grant_space_permissions_async() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_gfxinfo_fps, parse_sf_latency_fps};
+    use super::{parse_gfxinfo_fps, parse_sf_latency_fps, parse_sf_timestats_total_frames};
+
+    #[test]
+    fn parses_sf_timestats_total_frames() {
+        let sample = "SurfaceFlinger TimeStats:\n  totalFrames = 123456\n  missedFrames = 4\n";
+        assert_eq!(parse_sf_timestats_total_frames(sample), Some(123456));
+    }
 
     #[test]
     fn parses_60fps_sf_latency() {
